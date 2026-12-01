@@ -357,6 +357,15 @@ int main(int argc, char** argv) try {
     const double gpuPeak = isFloat ? gpuInfo.gpu.peakFP32TFLOPS
                                    : gpuInfo.gpu.peakFP64TFLOPS;
 
+    if (gpuInfo.cpu.pCore.cpuId < 0 ||
+        gpuInfo.cpu.pCore.peakFP32GFLOPS <= 0.0 ||
+        gpuInfo.cpu.pCore.peakFP64GFLOPS <= 0.0) {
+        std::cerr
+            << "Fatal: P-core CPU peak is unavailable. "
+            << "Check CPU topology and LAB_CPU_PCORE_* settings.\n";
+        return EXIT_FATAL;
+    }
+
     std::cout << "========== THEORETICAL PEAK (" << kPrecisionName << ") ==========\n"
               << "CUDA devices visible: " << deviceCount << " (used: 1)\n"
               << "GPU: 2 x " << gpuInfo.gpu.clockMHz << " MHz x "
@@ -368,9 +377,39 @@ int main(int argc, char** argv) try {
         std::cout << " (unknown architecture: set LAB_GPU_FP32_PER_SM / "
                      "LAB_GPU_FP64_PER_SM)\n";
     }
-    std::cout << "CPU (1 core): " << gpuInfo.cpu.clockGHz << " GHz x "
-              << gpuInfo.cpu.flopsPerCycle << " FLOP/cycle";
-    printMetric(" = ", gpuInfo.cpu.peakGFLOPS, " GFLOPS\n");
+    const auto printCpuCore = [](const char* name,
+                                const CpuCorePeak& core) {
+        std::cout << name << ":\n";
+
+        std::cout << "  CPU id: " << core.cpuId << '\n';
+        std::cout << "  Physical cores: " << core.coreCount << '\n';
+        std::cout << "  Max clock: " << core.clockGHz << " GHz\n";
+
+        std::cout << "  FP32: "
+                << core.fp32FlopsPerCycle << " FLOP/cycle";
+        printMetric(" -> ", core.peakFP32GFLOPS, " GFLOPS per core\n");
+
+        std::cout << "  FP64: "
+                << core.fp64FlopsPerCycle << " FLOP/cycle";
+        printMetric(" -> ", core.peakFP64GFLOPS, " GFLOPS per core\n");
+
+        printMetric("  Aggregate FP32: ",
+                    core.aggregateFP32GFLOPS, " GFLOPS\n");
+
+        printMetric("  Aggregate FP64: ",
+                    core.aggregateFP64GFLOPS, " GFLOPS\n");
+    };
+
+    std::cout << "\nCPU theoretical peak:\n";
+
+    printCpuCore("P-cores", gpuInfo.cpu.pCore);
+    printCpuCore("E-cores", gpuInfo.cpu.eCore);
+
+    if (!gpuInfo.cpu.hybridTopologyDetected) {
+        std::cout
+            << "  Warning: hybrid CPU topology was not detected; "
+            << "E-core peak is unavailable.\n";
+    }
     std::cout << "\n\nBlock size: " << getBlockSize() << " x " << getBlockSize() << '\n';
 
     // Алгоритмы умножения матриц, участвующие в сравнении.
@@ -459,7 +498,7 @@ int main(int argc, char** argv) try {
             if (N <= cpuMaxN) {
                 std::cout << "\nBenchmarking CPU baseline...\n";
                 std::vector<BASE_TYPE> C_cpu;
-                cpuBaselineMs = benchmarkCPU(A, B, C_cpu, N);
+                cpuBaselineMs = benchmarkCPU(A, B, C_cpu, N, gpuInfo.cpu.pCore.cpuId);
                 std::cout << "CPU baseline: " << cpuBaselineMs << " ms\n";
             } else {
                 std::cout << "CPU baseline skipped (N > " << cpuMaxN
@@ -484,12 +523,19 @@ int main(int argc, char** argv) try {
             bool contextAlive = true;
 
             for (Algorithm algorithm : algorithms) {
+                if (algorithm == Algorithm::cuBLAS && blockSize != TILE_SIZE) {
+                    std::cout
+                        << "  Algorithm: cuBLAS ... SKIPPED "
+                        << "(block-size independent; measured at TILE_SIZE = "
+                        << TILE_SIZE << ")\n";
+                    continue;
+                }
                 std::cout << "  Algorithm: " << algorithmName(algorithm)
                           << " ... " << std::flush;
 
                 BenchmarkResult result;
                 result.N = N;
-                result.blockSize = getBlockSize();
+                result.blockSize = algorithm == Algorithm::cuBLAS ? 0 : getBlockSize();
                 result.precision = kPrecisionName;
                 result.strategy = strategyName(strategy);
                 result.algorithm = algorithmName(algorithm);
@@ -560,7 +606,7 @@ int main(int argc, char** argv) try {
             printMetric("\n    Total: ", result.gflopsTotal, " GFLOPS");
             printMetric(" | of GPU peak: ", result.peakUtilizationTotalPct, "%");
             printMetric("\n    CPU: ", result.cpuGflops, " GFLOPS");
-            printMetric(" | of 1-core peak: ", result.cpuPeakUtilizationPct, "%");
+            printMetric(" | of 1 P-core peak: ", result.cpuPcorePeakUtilizationPct, "%");
             printMetric("\n    CPU speedup (Kernel): ", result.speedupCPUKernel, "x");
             printMetric(" | (Total): ", result.speedupCPUTotal, "x");
             printMetric("\n    Naive speedup (Kernel): ", result.speedupNaiveKernel, "x");

@@ -35,6 +35,12 @@
 #include <type_traits>
 #include <vector>
 
+#ifdef __linux__
+#include <sched.h>
+#include <cerrno>
+#include <cstring>
+#endif
+
 // ============================================================
 // cuBLAS error handling
 // ============================================================
@@ -624,6 +630,16 @@ Timing runStreaming(
         // Общая точка отсчёта для интервалов ядер.
         CUDA_CHECK(cudaEventRecord(reference.get(), streams[0].get()));
 
+        // Гарантируем, что все остальные streams начнут работу
+        // только после фиксации общей временной точки.
+        for (int i = 1; i < streamCount; ++i) {
+            CUDA_CHECK(cudaStreamWaitEvent(
+                streams[i].get(),
+                reference.get(),
+                0
+            ));
+        }
+
         for (int i = 0; i < streamCount; ++i) {
             const int rows = rowCounts[i];
             if (rows == 0) {
@@ -934,8 +950,15 @@ void writeCSVHeader(std::ofstream& file)
         << "N,Block,ThreadsPerBlock,GridX,GridY,Precision,Strategy,Algorithm,"
         << "Status,Verified,Error,GPU_Name,CUDA_Version,"
         << "SM_count,FP32_cores_per_SM,FP64_cores_per_SM,GPU_clock_MHz,GPU_peak_TFLOPS,"
-        << "CPU_clock_GHz,CPU_FLOPs_per_cycle,CPU_peak_GFLOPS_1core,"
-        << "FLOP_count,CPU_ms,CPU_GFLOPS,CPU_PeakUtilization_pct,"
+        << "CPU_Pcore_CPU_ID,CPU_Pcore_count,CPU_Pcore_clock_GHz,"
+        << "CPU_Pcore_FP32_FLOPs_per_cycle,CPU_Pcore_FP64_FLOPs_per_cycle,"
+        << "CPU_Pcore_FP32_peak_GFLOPS,CPU_Pcore_FP64_peak_GFLOPS,"
+        << "CPU_Pcore_FP32_aggregate_GFLOPS,CPU_Pcore_FP64_aggregate_GFLOPS,"
+        << "CPU_Ecore_CPU_ID,CPU_Ecore_count,CPU_Ecore_clock_GHz,"
+        << "CPU_Ecore_FP32_FLOPs_per_cycle,CPU_Ecore_FP64_FLOPs_per_cycle,"
+        << "CPU_Ecore_FP32_peak_GFLOPS,CPU_Ecore_FP64_peak_GFLOPS,"
+        << "CPU_Ecore_FP32_aggregate_GFLOPS,CPU_Ecore_FP64_aggregate_GFLOPS,"
+        << "FLOP_count,CPU_ms,CPU_GFLOPS,CPU_Pcore_PeakUtilization_pct,"
         << "H2D_ms,Kernel_ms,D2H_ms,TotalMedian_ms,TotalMin_ms,"
         << "SpeedupNaiveKernel,SpeedupNaiveTotal,"
         << "SpeedupPageableKernel,SpeedupPageableTotal,"
@@ -998,14 +1021,33 @@ void writeCSVRow(
                ? info.gpu.peakFP64TFLOPS
                : info.gpu.peakFP32TFLOPS);
 
-    number(info.cpu.clockGHz);
-    integer(info.cpu.flopsPerCycle);
-    number(info.cpu.peakGFLOPS);
+    const auto writeCpuCorePeak = [&](const CpuCorePeak& core) {
+        // -1 означает неизвестный CPU ID, 0 — полноценный CPU ID.
+        if (core.cpuId >= 0) {
+            file << core.cpuId;
+        }
+        file << ',';
+
+        integer(core.coreCount);
+        number(core.clockGHz);
+
+        integer(core.fp32FlopsPerCycle);
+        integer(core.fp64FlopsPerCycle);
+
+        number(core.peakFP32GFLOPS);
+        number(core.peakFP64GFLOPS);
+
+        number(core.aggregateFP32GFLOPS);
+        number(core.aggregateFP64GFLOPS);
+    };
+
+    writeCpuCorePeak(info.cpu.pCore);
+    writeCpuCorePeak(info.cpu.eCore);
 
     integer(static_cast<long long>(result.flopCount));
     number(result.cpuMs);
     number(result.cpuGflops);
-    number(result.cpuPeakUtilizationPct);
+    number(result.cpuPcorePeakUtilizationPct);
 
     number(result.h2dMedian);
     number(result.kernelMedian);
@@ -1057,13 +1099,73 @@ int getBlockSize()
     return g_blockSize;
 }
 
+#ifdef __linux__
+
+class CpuAffinityGuard {
+public:
+    explicit CpuAffinityGuard(int cpuId)
+    {
+        if (cpuId < 0 || cpuId >= CPU_SETSIZE) {
+            throw std::runtime_error("Invalid P-core CPU id");
+        }
+
+        CPU_ZERO(&oldMask_);
+
+        if (sched_getaffinity(0, sizeof(oldMask_), &oldMask_) != 0) {
+            throw std::runtime_error(
+                std::string("sched_getaffinity failed: ") +
+                std::strerror(errno)
+            );
+        }
+
+        cpu_set_t newMask;
+        CPU_ZERO(&newMask);
+        CPU_SET(cpuId, &newMask);
+
+        if (sched_setaffinity(0, sizeof(newMask), &newMask) != 0) {
+            throw std::runtime_error(
+                std::string("sched_setaffinity failed for CPU ") +
+                std::to_string(cpuId) + ": " + std::strerror(errno)
+            );
+        }
+
+        active_ = true;
+    }
+
+    CpuAffinityGuard(const CpuAffinityGuard&) = delete;
+    CpuAffinityGuard& operator=(const CpuAffinityGuard&) = delete;
+
+    ~CpuAffinityGuard()
+    {
+        if (active_) {
+            if (sched_setaffinity(0, sizeof(oldMask_), &oldMask_) != 0) {
+                std::cerr << "Warning: failed to restore CPU affinity: "
+                          << std::strerror(errno) << '\n';
+            }
+        }
+    }
+
+private:
+    cpu_set_t oldMask_{};
+    bool active_ = false;
+};
+
+#endif
 
 double benchmarkCPU(
     const std::vector<BASE_TYPE>& A,
     const std::vector<BASE_TYPE>& B,
     std::vector<BASE_TYPE>& C,
-    int N
+    int N,
+    int cpuId
 ) {
+#ifdef __linux__
+    // Привязка действует на время функции; прежняя маска
+    // восстанавливается автоматически при выходе.
+    CpuAffinityGuard affinity(cpuId);
+#else
+    (void)cpuId;
+#endif
     if (N <= 0) {
         return 0.0;
     }
@@ -1210,8 +1312,13 @@ void calculateBenchmarkMetrics(
 
         // Метрики CPU не зависят от проверки результата GPU.
         result.cpuGflops = gflops(result.cpuMs);
-        result.cpuPeakUtilizationPct =
-            percent(result.cpuGflops, gpuInfo.cpu.peakGFLOPS);
+        const double cpuPcorePeak =
+            isDoublePrecision(result.precision)
+                ? gpuInfo.cpu.pCore.peakFP64GFLOPS
+                : gpuInfo.cpu.pCore.peakFP32GFLOPS;
+
+        result.cpuPcorePeakUtilizationPct =
+            percent(result.cpuGflops, cpuPcorePeak);
 
         result.speedupNaiveKernel = 0.0;
         result.speedupNaiveTotal = 0.0;

@@ -128,9 +128,9 @@ struct BenchmarkResult {
     // Объём вычислений: 2 * N^3.
     double flopCount = 0.0;
 
-    // CPU: достигнутая производительность и доля пика одного ядра.
+    // CPU: достигнутая производительность и доля пика одного P-core.
     double cpuGflops = 0.0;
-    double cpuPeakUtilizationPct = 0.0;
+    double cpuPcorePeakUtilizationPct = 0.0;
     
     // Speedup относительно Naive.
     double speedupNaiveKernel = 0.0;
@@ -238,7 +238,8 @@ double benchmarkCPU(
     const std::vector<BASE_TYPE>& A,
     const std::vector<BASE_TYPE>& B,
     std::vector<BASE_TYPE>& C,
-    int N
+    int N,
+    int cpuId
 );
 
 /**

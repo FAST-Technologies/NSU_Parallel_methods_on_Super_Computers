@@ -8,15 +8,30 @@
 #include "config.hpp"
 #include "cuda_utils.hpp"
 
+#include <algorithm>
+#include <cctype>
+#include <limits>
+#include <vector>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <string>
 #include <type_traits>
+#include <set>
+#include <utility>
 
 #ifdef _WIN32
 #include <windows.h>
 #include <intrin.h>
+#endif
+
+#ifdef __linux__
+#include <filesystem>
+#include <sched.h>
+
+#if defined(__x86_64__) || defined(__i386__)
+#include <cpuid.h>
+#endif
 #endif
 
 namespace {
@@ -124,6 +139,262 @@ int cpuFp32FlopsPerCycle()
 #endif
 }
 
+int envIntOr(const char* name, int fallback)
+{
+    const char* text = std::getenv(name);
+    if (text == nullptr || *text == '\0') {
+        return fallback;
+    }
+
+    char* end = nullptr;
+    const long value = std::strtol(text, &end, 10);
+
+    if (end == text || *end != '\0' || value <= 0 ||
+        value > std::numeric_limits<int>::max()) {
+        std::cerr << "Warning: ignoring invalid "
+                  << name << "=" << text << '\n';
+        return fallback;
+    }
+
+    return static_cast<int>(value);
+}
+
+int envCpuIdOr(const char* name, int fallback)
+{
+    const char* text = std::getenv(name);
+
+    if (text == nullptr || *text == '\0') {
+        return fallback;
+    }
+
+    char* end = nullptr;
+    const long value = std::strtol(text, &end, 10);
+
+    if (end == text || *end != '\0' || value < 0 ||
+        value > std::numeric_limits<int>::max()) {
+        std::cerr << "Warning: ignoring invalid "
+                  << name << "=" << text << '\n';
+        return fallback;
+    }
+
+#ifdef __linux__
+    if (value >= CPU_SETSIZE) {
+        std::cerr << "Warning: ignoring invalid "
+                  << name << "=" << text << '\n';
+        return fallback;
+    }
+#endif
+
+    return static_cast<int>(value);
+}
+double readCpuMaxClockGHz(int cpuId)
+{
+#ifdef __linux__
+    const std::string path =
+        "/sys/devices/system/cpu/cpu" + std::to_string(cpuId) +
+        "/cpufreq/cpuinfo_max_freq";
+
+    std::ifstream file(path);
+    double kHz = 0.0;
+
+    if (file >> kHz && kHz > 0.0) {
+        return kHz / 1.0e6;
+    }
+#endif
+
+    return 0.0;
+}
+
+#ifdef __linux__
+
+struct CpuTopologyInfo {
+    int cpuId = -1;
+    int coreType = 0; // 1 = Atom/E-core, 2 = Core/P-core
+    int packageId = 0;
+    int coreId = -1;
+    double clockGHz = 0.0;
+};
+
+bool readIntFile(const std::filesystem::path& path, int& value)
+{
+    std::ifstream file(path);
+    return static_cast<bool>(file >> value);
+}
+
+#ifdef __linux__
+
+int readIntelCoreTypeOnCpu(int cpuId)
+{
+#if defined(__x86_64__) || defined(__i386__)
+
+    if (cpuId < 0 || cpuId >= CPU_SETSIZE) {
+        return 0;
+    }
+
+    cpu_set_t originalMask;
+    cpu_set_t targetMask;
+
+    if (sched_getaffinity(0, sizeof(originalMask), &originalMask) != 0) {
+        return 0;
+    }
+
+    CPU_ZERO(&targetMask);
+    CPU_SET(cpuId, &targetMask);
+
+    if (sched_setaffinity(0, sizeof(targetMask), &targetMask) != 0) {
+        return 0;
+    }
+
+    unsigned int eax = 0;
+    unsigned int ebx = 0;
+    unsigned int ecx = 0;
+    unsigned int edx = 0;
+
+    int result = 0;
+
+    const unsigned int maxLeaf = __get_cpuid_max(0, nullptr);
+
+    if (maxLeaf >= 0x1A &&
+        __get_cpuid_count(0x1A, 0, &eax, &ebx, &ecx, &edx)) {
+
+        const unsigned int coreType = (eax >> 24) & 0xFF;
+
+        if (coreType == 0x40) {
+            result = 2; // Intel Core / P-core
+        }
+        else if (coreType == 0x20) {
+            result = 1; // Intel Atom / E-core
+        }
+    }
+
+    // Обязательно восстанавливаем исходную affinity.
+    if (sched_setaffinity(0, sizeof(originalMask), &originalMask) != 0) {
+        std::cerr << "Warning: failed to restore CPU affinity\n";
+    }
+
+    return result;
+
+#else
+    (void)cpuId;
+    return 0;
+#endif
+}
+
+#endif
+
+std::vector<CpuTopologyInfo> readCpuTopology()
+{
+    std::vector<CpuTopologyInfo> result;
+
+    const std::filesystem::path root("/sys/devices/system/cpu");
+
+    if (!std::filesystem::exists(root)) {
+        return result;
+    }
+
+    for (const auto& entry : std::filesystem::directory_iterator(root)) {
+        const std::string name = entry.path().filename().string();
+
+        if (name.rfind("cpu", 0) != 0 || name.size() <= 3) {
+            continue;
+        }
+
+        const std::string suffix = name.substr(3);
+
+        if (!std::all_of(suffix.begin(), suffix.end(),
+                         [](unsigned char c) {
+                             return std::isdigit(c);
+                         })) {
+            continue;
+        }
+
+        CpuTopologyInfo info;
+        info.cpuId = std::stoi(suffix);
+
+        const auto topology = entry.path() / "topology";
+
+        // core_type может отсутствовать — это не причина пропускать CPU.
+        readIntFile(topology / "core_type", info.coreType);
+
+        readIntFile(topology / "physical_package_id", info.packageId);
+        readIntFile(topology / "core_id", info.coreId);
+
+        info.clockGHz = readCpuMaxClockGHz(info.cpuId);
+
+        // Если sysfs не предоставил тип, пробуем Intel CPUID leaf 0x1A.
+        if (info.coreType == 0) {
+            info.coreType = readIntelCoreTypeOnCpu(info.cpuId);
+        }
+
+        result.push_back(info);
+    }
+
+    return result;
+}
+
+CpuCorePeak detectLinuxCoreType(
+    const std::vector<CpuTopologyInfo>& topology,
+    int wantedCoreType,
+    const char* cpuEnv,
+    const char* clockEnv,
+    const char* fp32Env,
+    const char* fp64Env)
+{
+    CpuCorePeak result;
+
+    std::set<std::pair<int, int>> physicalCores;
+
+    double bestClock = 0.0;
+    int bestCpu = -1;
+
+    for (const auto& cpu : topology) {
+        if (cpu.coreType != wantedCoreType) {
+            continue;
+        }
+
+        // Учитываем только корректно прочитанные физические core_id.
+        if (cpu.coreId >= 0) {
+            physicalCores.insert({cpu.packageId, cpu.coreId});
+        }
+
+        // Выбираем CPU даже тогда, когда частота не прочиталась.
+        if (bestCpu < 0 || cpu.clockGHz > bestClock) {
+            bestClock = cpu.clockGHz;
+            bestCpu = cpu.cpuId;
+        }
+    }
+
+    result.coreCount = static_cast<int>(physicalCores.size());
+    result.cpuId = envCpuIdOr(cpuEnv, bestCpu);
+    result.clockGHz = envOr(clockEnv, readCpuMaxClockGHz(result.cpuId));
+
+    const int detectedFp32 = cpuFp32FlopsPerCycle();
+
+    result.fp32FlopsPerCycle =
+        envIntOr(fp32Env, detectedFp32);
+
+    // По умолчанию FP64 оценивается как половина FP32.
+    // Это модельное предположение, а не аппаратное измерение.
+    result.fp64FlopsPerCycle =
+        envIntOr(fp64Env, result.fp32FlopsPerCycle / 2);
+
+    result.peakFP32GFLOPS =
+        result.clockGHz * result.fp32FlopsPerCycle;
+
+    result.peakFP64GFLOPS =
+        result.clockGHz * result.fp64FlopsPerCycle;
+
+    result.aggregateFP32GFLOPS =
+        result.peakFP32GFLOPS * result.coreCount;
+
+    result.aggregateFP64GFLOPS =
+        result.peakFP64GFLOPS * result.coreCount;
+
+    return result;
+}
+
+#endif
+
 } // namespace
 
 GpuPeak detectGpuPeak(int device)
@@ -152,12 +423,49 @@ GpuPeak detectGpuPeak(int device)
 CpuPeak detectCpuPeak()
 {
     CpuPeak peak;
-    int flops = cpuFp32FlopsPerCycle();
-    if (std::is_same_v<BASE_TYPE, double>) {
-        flops /= 2;
+
+#ifdef __linux__
+    const auto topology = readCpuTopology();
+
+    if (!topology.empty()) {
+        peak.pCore = detectLinuxCoreType(
+            topology,
+            2,
+            "LAB_CPU_PCORE_CPU",
+            "LAB_CPU_PCORE_CLOCK_GHZ",
+            "LAB_CPU_PCORE_FP32_FLOPS_PER_CYCLE",
+            "LAB_CPU_PCORE_FP64_FLOPS_PER_CYCLE"
+        );
+
+        peak.eCore = detectLinuxCoreType(
+            topology,
+            1,
+            "LAB_CPU_ECORE_CPU",
+            "LAB_CPU_ECORE_CLOCK_GHZ",
+            "LAB_CPU_ECORE_FP32_FLOPS_PER_CYCLE",
+            "LAB_CPU_ECORE_FP64_FLOPS_PER_CYCLE"
+        );
+
+        peak.hybridTopologyDetected =
+            peak.pCore.coreCount > 0 &&
+            peak.eCore.coreCount > 0;
+
+        if (!peak.hybridTopologyDetected) {
+            std::cerr
+                << "Warning: CPU topology was only partially detected "
+                << "or could not be classified. "
+                << "P-core count: " << peak.pCore.coreCount
+                << ", E-core count: " << peak.eCore.coreCount
+                << '\n';
+        }
+
+        // Не подменяем неизвестную топологию фиктивным одним P-core.
+        return peak;
     }
-    peak.flopsPerCycle = static_cast<int>(envOr("LAB_CPU_FLOPS_PER_CYCLE", flops));
-    peak.clockGHz = envOr("LAB_CPU_CLOCK_GHZ", cpuClockGHz());
-    peak.peakGFLOPS = peak.clockGHz * peak.flopsPerCycle;
+#endif
+    std::cerr
+        << "Warning: CPU topology was not detected. "
+        << "CPU core counts and aggregate CPU peak are unavailable.\n";
+
     return peak;
 }
