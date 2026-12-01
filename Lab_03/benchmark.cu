@@ -1,13 +1,16 @@
 /**
  * @file benchmark.cu
  * @brief Реализация функций тестирования производительности CUDA-алгоритмов.
+ *
  * @details Содержит реализацию запуска алгоритмов умножения матриц,
- * измерения времени выполнения, управления CUDA streams,
- * работы с различными стратегиями памяти и сохранения
- * результатов экспериментов.
+ *          измерения времени выполнения, управления CUDA streams,
+ *          работы с различными стратегиями памяти и сохранения
+ *          результатов экспериментов. Полные описания публичного API —
+ *          в benchmark.hpp.
+ *
  * @author F.A.S.T. DEVELOPMENT aka Ямщиков Владимир, группа 26162.
- * @date 15.11.2026.
- * @version 2.0.
+ * @date 02.12.2026.
+ * @version 3.1.
  */
 
 #include "benchmark.hpp"
@@ -54,7 +57,7 @@ namespace {
  *
  * @param status Код состояния cuBLAS.
  * @return Строковое имя соответствующего статуса.
- */    
+ */
 const char* cublasStatusName(cublasStatus_t status)
 {
     switch (status) {
@@ -72,6 +75,19 @@ const char* cublasStatusName(cublasStatus_t status)
     }
 }
 
+/**
+ * @brief Макрос для проверки статуса функции cuBLAS.
+ *
+ * @details Аналог CUDA_CHECK для cublasStatus_t: при ошибке бросает
+ *          CudaError с именем статуса, файлом и строкой. Статус
+ *          CUBLAS_STATUS_ALLOC_FAILED помечается признаком outOfMemory.
+ *
+ * @param call Вызов функции cuBLAS, возвращающей cublasStatus_t.
+ *
+ * @throws CudaError если статус отличен от CUBLAS_STATUS_SUCCESS.
+ *
+ * @hideinitializer
+ */
 #define CUBLAS_CHECK(call)                                                   \
     do {                                                                     \
         const cublasStatus_t status_ = (call);                               \
@@ -86,13 +102,16 @@ const char* cublasStatusName(cublasStatus_t status)
 /**
  * @brief Выполняет умножение матриц средствами cuBLAS.
  *
- * Выбирает cublasSgemm для типа float и cublasDgemm
- * для типа double на этапе компиляции.
+ * @details Выбирает cublasSgemm для float и cublasDgemm для double
+ *          на этапе компиляции.
  *
- * Поскольку исходные матрицы хранятся в row-major формате,
- * операнды передаются в обратном порядке, что позволяет
- * получить требуемый результат с учётом column-major
- * соглашения cuBLAS.
+ *          Трюк с порядком операндов: row-major хранение матрицы X
+ *          совпадает с column-major хранением X^T. Поэтому вместо
+ *          C = A * B (row-major) вычисляется C^T = B^T * A^T
+ *          (column-major), что даёт тот же буфер результата без
+ *          транспонирования данных: операнды передаются в обратном
+ *          порядке (сначала d_B, затем d_A), m = N (столбцы C),
+ *          n = rows (строки C), k = N, lda = ldb = ldc = N.
  *
  * @tparam T Тип элементов матриц: float или double.
  * @param handle Инициализированный дескриптор cuBLAS.
@@ -101,6 +120,8 @@ const char* cublasStatusName(cublasStatus_t status)
  * @param d_A Указатель на A в памяти GPU.
  * @param d_B Указатель на B в памяти GPU.
  * @param d_C Указатель на C в памяти GPU.
+ *
+ * @throws CudaError при ошибке вызова cuBLAS.
  */
 template <typename T>
 void launchCublasGemm(
@@ -148,6 +169,7 @@ void launchCublasGemm(
     }
 }
 
+/** @brief Монотонные часы для измерений на стороне CPU. */
 using Clock = std::chrono::steady_clock;
 
 /** @brief Проверяет, является ли время (или метрика) допустимым значением. */
@@ -185,6 +207,7 @@ double elapsedMilliseconds(Clock::time_point start, Clock::time_point end)
  * @param start Начальное CUDA-событие.
  * @param stop Конечное CUDA-событие.
  * @return Время между событиями в миллисекундах.
+ * @throws CudaError если события не готовы или несовместимы.
  */
 double eventElapsed(cudaEvent_t start, cudaEvent_t stop)
 {
@@ -196,6 +219,9 @@ double eventElapsed(cudaEvent_t start, cudaEvent_t stop)
 /**
  * @brief Разделяемый cuBLAS-handle: создаётся один раз, чтобы cublasCreate
  *        и ленивая инициализация не попадали в каждое измерение.
+ *
+ * @return Дескриптор cuBLAS с временем жизни до завершения программы.
+ * @note Разрушается статическим деструктором при выходе из программы.
  */
 cublasHandle_t sharedHandle()
 {
@@ -208,7 +234,15 @@ cublasHandle_t sharedHandle()
     return holder.h;
 }
 
-/** @brief Пул handle'ов, по одному на CUDA stream (создаётся один раз). */
+/**
+ * @brief Пул handle'ов, по одному на CUDA stream (создаётся один раз).
+ *
+ * @param count Требуемое количество handle'ов.
+ * @return Вектор дескрипторов; при повторных вызовах только дополняется.
+ *
+ * @note Отдельный handle на stream позволяет привязать cuBLAS к потоку
+ *       через cublasSetStream без гонок между потоками выполнения.
+ */
 std::vector<cublasHandle_t>& streamHandlePool(int count)
 {
     struct Pool {
@@ -229,6 +263,11 @@ std::vector<cublasHandle_t>& streamHandlePool(int count)
  *
  * @details Сигнатура cudaMemPrefetchAsync зависит от версии CUDA, а не от ОС:
  *          в CUDA 13 принимается cudaMemLocation + flags.
+ *
+ * @param ptr Указатель на managed-буфер.
+ * @param bytes Размер перемещаемой области в байтах.
+ * @param toCpu true — миграция на CPU, false — на текущий GPU.
+ * @return Код cudaError_t (проверяется вызывающей стороной).
  */
 cudaError_t prefetchManaged(const void* ptr, std::size_t bytes, bool toCpu)
 {
@@ -244,20 +283,37 @@ cudaError_t prefetchManaged(const void* ptr, std::size_t bytes, bool toCpu)
 #endif
 }
 
-// Текущий размер блока; по умолчанию берётся из config.hpp. 
-int g_blockSize = TILE_SIZE; 
+/// Текущий размер блока; по умолчанию берётся из config.hpp.
+int g_blockSize = TILE_SIZE;
 
-template <int Tile> void launchStaticTiled( 
-    dim3 grid, 
-    cudaStream_t stream, 
-    const BASE_TYPE* d_A, 
-    const BASE_TYPE* d_B, 
-    BASE_TYPE* d_C, 
-    int N, 
-    int rows
-) 
-{ 
-    matrixMultTiledStaticTpl<Tile><<<grid, dim3(Tile, Tile), 0, stream>>>( d_A, d_B, d_C, N, rows ); 
+/**
+ * @brief Запускает статически тайлированное ядро с фиксированным Tile.
+ *
+ * @details Вспомогательная функция диспетчеризации: размер статической
+ *          shared memory — параметр шаблона, поэтому для каждого
+ *          поддерживаемого размера блока нужна своя инстанциация.
+ *
+ * @tparam Tile Сторона тайла (2, 4, 8, 16 или 32).
+ * @param grid Конфигурация решётки блоков.
+ * @param stream CUDA stream для запуска.
+ * @param d_A Матрица A в памяти GPU.
+ * @param d_B Матрица B в памяти GPU.
+ * @param d_C Матрица C в памяти GPU.
+ * @param N Размер стороны B и число столбцов A.
+ * @param rows Число обрабатываемых строк A и C.
+ */
+template <int Tile>
+void launchStaticTiled(
+    dim3 grid,
+    cudaStream_t stream,
+    const BASE_TYPE* d_A,
+    const BASE_TYPE* d_B,
+    BASE_TYPE* d_C,
+    int N,
+    int rows)
+{
+    matrixMultTiledStaticTpl<Tile><<<grid, dim3(Tile, Tile), 0, stream>>>(
+        d_A, d_B, d_C, N, rows);
 }
 
 /**
@@ -271,6 +327,15 @@ template <int Tile> void launchStaticTiled(
  * @param rows Число обрабатываемых строк матриц A и C.
  * @param stream CUDA stream, в котором выполняется операция.
  * @param handle cuBLAS handle; используется только для алгоритма cuBLAS.
+ *
+ * @throws std::invalid_argument при неподдерживаемом размере блока.
+ * @throws std::logic_error если для cuBLAS не передан handle.
+ * @throws CudaError при ошибке запуска (cudaGetLastError).
+ *
+ * @note DynamicTiled запрашивает 2 * bs^2 * sizeof(BASE_TYPE) байт
+ *       динамической shared memory. cuBLAS конфигурацию блока выбирает
+ *       сам. cudaGetLastError ловит ошибки запуска; ошибки исполнения
+ *       проявятся при последующей синхронизации.
  */
 void launchAlgorithm(
     Algorithm algorithm,
@@ -296,17 +361,17 @@ void launchAlgorithm(
             );
             break;
 
-        case Algorithm::StaticTiled: 
-            switch (bs) { 
-                case 2: launchStaticTiled<2>(grid, stream, d_A, d_B, d_C, N, rows); break; 
-                case 4: launchStaticTiled<4>(grid, stream, d_A, d_B, d_C, N, rows); break; 
-                case 8: launchStaticTiled<8>(grid, stream, d_A, d_B, d_C, N, rows); break; 
-                case 16: launchStaticTiled<16>(grid, stream, d_A, d_B, d_C, N, rows); break; 
-                case 32: launchStaticTiled<32>(grid, stream, d_A, d_B, d_C, N, rows); break; 
+        case Algorithm::StaticTiled:
+            switch (bs) {
+                case 2: launchStaticTiled<2>(grid, stream, d_A, d_B, d_C, N, rows); break;
+                case 4: launchStaticTiled<4>(grid, stream, d_A, d_B, d_C, N, rows); break;
+                case 8: launchStaticTiled<8>(grid, stream, d_A, d_B, d_C, N, rows); break;
+                case 16: launchStaticTiled<16>(grid, stream, d_A, d_B, d_C, N, rows); break;
+                case 32: launchStaticTiled<32>(grid, stream, d_A, d_B, d_C, N, rows); break;
                 default:
                     throw std::invalid_argument(
                         "Unsupported block size: " + std::to_string(bs));
-                } 
+                }
                 break;
 
         case Algorithm::DynamicTiled:
@@ -333,13 +398,14 @@ void launchAlgorithm(
 }
 
 /**
- * @brief Дожидается завершения всех операций GPU при выходе из области.
+ * @brief RAII-обёртка: Дожидается завершения всех операций GPU при выходе из области.
  *
  * @details Объявляется после буферов, поэтому разрушается раньше них: при
  *          ошибке память не освобождается, пока ею пользуется асинхронная
  *          операция. cuBLAS-handle'ы отвязываются от удаляемых streams.
  */
 struct DrainGuard {
+    /// Handle'ы, привязанные к удаляемым streams (для cublasSetStream(nullptr)).
     std::vector<cublasHandle_t> boundHandles;
 
     ~DrainGuard()
@@ -357,22 +423,23 @@ struct DrainGuard {
  * @brief Выполняет умножение матриц, полностью размещая рабочие данные
  *        в соответствующих буферах памяти GPU.
  *
- * Поддерживаются стратегии Pageable, Pinned, UnifiedPrefetch
- * и UnifiedManaged.
+ * @details Поддерживаются стратегии Pageable, Pinned, UnifiedPrefetch
+ *          и UnifiedManaged.
  *
- * H2D и D2H для Pageable/Pinned содержат только передачу между CPU и GPU.
- * Выделение pinned-буферов, копирование в них и обратно, выделение и
- * освобождение ресурсов GPU входят в Total. Создание cuBLAS-handle не входит.
- *
- * @throws CudaError при ошибке CUDA или cuBLAS.
+ *          H2D и D2H для Pageable/Pinned содержат только передачу между
+ *          CPU и GPU. Выделение pinned-буферов, копирование в них и обратно,
+ *          выделение и освобождение ресурсов GPU входят в Total.
+ *          Создание cuBLAS-handle не входит.
  *
  * @param algorithm Алгоритм умножения матриц.
  * @param strategy Стратегия управления памятью.
  * @param A Входная матрица A размера N x N.
  * @param B Входная матрица B размера N x N.
- * @param C Выходная матрица C размера N x N.
+ * @param[out] C Выходная матрица C размера N x N.
  * @param N Размерность квадратных матриц.
  * @return Структура с измеренными временами выполнения стадий.
+ *
+ * @throws CudaError при ошибке CUDA или cuBLAS.
  */
 Timing runFullMatrix(
     Algorithm algorithm,
@@ -504,51 +571,76 @@ Timing runFullMatrix(
     return timing;
 }
 
-// /** @brief Суммарная длина объединения интервалов (перекрытия считаются раз). */
-// double unionLength(std::vector<std::pair<double, double>> intervals)
-// {
-//     std::sort(intervals.begin(), intervals.end());
-//     double total = 0.0;
-//     double coveredUntil = -std::numeric_limits<double>::infinity();
-//     for (const auto& [begin, end] : intervals) {
-//         if (end > coveredUntil) {
-//             total += end - std::max(begin, coveredUntil);
-//             coveredUntil = end;
-//         }
-//     }
-//     return total;
-// }
+/**
+ * @brief Суммарная длина объединения интервалов (перекрытия считаются раз).
+ *
+ * @param intervals Пары (начало, конец) в общей шкале времени, мс.
+ * @return Длина объединения; вырожденные интервалы (end <= begin) игнорируются.
+ */
+double unionLength(std::vector<std::pair<double, double>> intervals)
+{
+    if (intervals.empty()) {
+        return 0.0;
+    }
+    std::sort(intervals.begin(), intervals.end());
+    double total = 0.0;
+    double coveredUntil = -std::numeric_limits<double>::infinity();
+    for (const auto& [begin, end] : intervals) {
+        if (end <= begin) {
+            continue;
+        }
+        if (end > coveredUntil) {
+            total += end - std::max(begin, coveredUntil);
+            coveredUntil = end;
+        }
+    }
+    return total;
+}
 
-/** @brief События одного stream. */
+/** @brief Набор CUDA-событий для одного stream для измерения стадий. */
 struct StreamEvents {
-    CudaEvent h2dStart, h2dStop, kernelStart, kernelStop, d2hStart, d2hStop;
+    CudaEvent h2dStart, h2dStop;       ///< Границы передачи чанка A (H2D).
+    CudaEvent kernelStart, kernelStop; ///< Границы участка ядра.
+    CudaEvent d2hStart, d2hStop;       ///< Границы передачи чанка C (D2H).
 };
 
-/** @brief Буферы одного stream. */
+/** @brief Набор буферов (Device и Pinned) для одного stream. */
 struct StreamBuffers {
-    CudaBuffer<BASE_TYPE, MemoryKind::Device> deviceA, deviceC;
-    CudaBuffer<BASE_TYPE, MemoryKind::PinnedHost> pinnedA, pinnedC;
+    CudaBuffer<BASE_TYPE, MemoryKind::Device> deviceA, deviceC; ///< Чанки A и C в памяти GPU.
+    CudaBuffer<BASE_TYPE, MemoryKind::PinnedHost> pinnedA, pinnedC; ///< Pinned-копии (только PinnedStreams).
 };
 
 /**
  * @brief Выполняет умножение матриц с разделением A и C на части
  *        и распределением вычислений между несколькими CUDA streams.
  *
- * Матрица B передаётся на GPU один раз и используется всеми streams.
+ * @details Матрица B передаётся на GPU один раз и используется всеми streams.
+ *          Число строк на поток: ceil(N / streamCount). Все потоки
+ *          стартуют от общей временной точки (reference event +
+ *          cudaStreamWaitEvent), чтобы интервалы ядер можно было
+ *          объединить в одной шкале.
  *
- * H2D включает передачу B и общий временной интервал передач частей A.
- * Kernel — интервал от начала самого раннего ядра до завершения
- * самого позднего ядра.
- * D2H — общий временной интервал передач частей C.
+ *          H2D и D2H — максимальные длительности соответствующих передач
+ *          среди streams (для H2D плюс передача B). Kernel — суммарное
+ *          время, в течение которого выполнялся хотя бы один из участков
+ *          ядра (объединение интервалов). Максимум по streams здесь не
+ *          годится: при последовательном выполнении ядер на одном GPU
+ *          он завышал бы GFLOPS почти в NUM_STREAMS раз.
  *
- * Интервалы отдельных этапов могут перекрываться при параллельном
- * выполнении операций в разных streams, поэтому их сумма не обязана
- * совпадать с Total.
- *
- * Total включает выделение и освобождение ресурсов, подготовку
- * host-буферов, передачи данных и вычисления.
+ * @param algorithm Алгоритм умножения матриц.
+ * @param strategy PageableStreams или PinnedStreams.
+ * @param A Входная матрица A размера N x N.
+ * @param B Входная матрица B размера N x N.
+ * @param[out] C Выходная матрица C размера N x N.
+ * @param N Размерность квадратных матриц.
+ * @return Структура с измеренными временами выполнения стадий.
  *
  * @throws CudaError при ошибке CUDA или cuBLAS.
+ *
+ * @note Для pageable-памяти cudaMemcpyAsync фактически выполняется
+ *       синхронно (через staging-буфер драйвера), поэтому реальное
+ *       перекрытие передач и вычислений достигается только
+ *       в PinnedStreams.
  */
 Timing runStreaming(
     Algorithm algorithm,
@@ -683,66 +775,26 @@ Timing runStreaming(
             CUDA_CHECK(cudaStreamSynchronize(streams[i].get()));
         }
 
-        
-        double firstH2DStart = std::numeric_limits<double>::infinity();
-        double lastH2DStop = 0.0;
-
-        double firstKernelStart = std::numeric_limits<double>::infinity();
-        double lastKernelStop = 0.0;
-
-        double firstD2HStart = std::numeric_limits<double>::infinity();
-        double lastD2HStop = 0.0;
+        double maxH2D = 0.0;
+        double maxD2H = 0.0;
+        std::vector<std::pair<double, double>> kernelIntervals;
 
         for (int i = 0; i < streamCount; ++i) {
             if (rowCounts[i] == 0) {
                 continue;
             }
-
-            // Все временные отметки отсчитываются от reference.
-            // Остальные streams ожидают reference через cudaStreamWaitEvent().
-
-            const double h2dStart =
-                eventElapsed(reference.get(), events[i].h2dStart.get());
-
-            const double h2dStop =
-                eventElapsed(reference.get(), events[i].h2dStop.get());
-
-            const double kernelStart =
-                eventElapsed(reference.get(), events[i].kernelStart.get());
-
-            const double kernelStop =
-                eventElapsed(reference.get(), events[i].kernelStop.get());
-
-            const double d2hStart =
-                eventElapsed(reference.get(), events[i].d2hStart.get());
-
-            const double d2hStop =
-                eventElapsed(reference.get(), events[i].d2hStop.get());
-
-            firstH2DStart = std::min(firstH2DStart, h2dStart);
-            lastH2DStop = std::max(lastH2DStop, h2dStop);
-
-            firstKernelStart = std::min(firstKernelStart, kernelStart);
-            lastKernelStop = std::max(lastKernelStop, kernelStop);
-
-            firstD2HStart = std::min(firstD2HStart, d2hStart);
-            lastD2HStop = std::max(lastD2HStop, d2hStop);
+            maxH2D = std::max(maxH2D, eventElapsed(
+                events[i].h2dStart.get(), events[i].h2dStop.get()));
+            maxD2H = std::max(maxD2H, eventElapsed(
+                events[i].d2hStart.get(), events[i].d2hStop.get()));
+            kernelIntervals.emplace_back(
+                eventElapsed(reference.get(), events[i].kernelStart.get()),
+                eventElapsed(reference.get(), events[i].kernelStop.get()));
         }
 
-        // H2D включает отдельную передачу B и общий интервал
-        // передач частей A.
-        timing.h2d =
-            bUploadTime + (lastH2DStop - firstH2DStart);
-
-        // Kernel — временной интервал от начала самого раннего
-        // ядра до завершения самого позднего.
-        timing.kernel =
-            lastKernelStop - firstKernelStart;
-
-        // D2H — общий временной интервал передачи частей C.
-        timing.d2h =
-            lastD2HStop - firstD2HStart;
-
+        timing.h2d = bUploadTime + maxH2D;
+        timing.kernel = unionLength(std::move(kernelIntervals));
+        timing.d2h = maxD2H;
 
         if (usePinned) {
             for (int i = 0; i < streamCount; ++i) {
@@ -768,11 +820,7 @@ Timing runStreaming(
 // Публичные функции benchmark.hpp
 // ============================================================
 
-/**
- * @brief Возвращает название алгоритма для вывода и сохранения результатов.
- * @param algorithm Идентификатор алгоритма.
- * @return Строковое название алгоритма.
- */
+/** @brief Возвращает название алгоритма для вывода и CSV (реализация). */
 const char* algorithmName(Algorithm algorithm)
 {
     switch (algorithm) {
@@ -784,11 +832,7 @@ const char* algorithmName(Algorithm algorithm)
     }
 }
 
-/**
- * @brief Возвращает название стратегии памяти для вывода и CSV.
- * @param strategy Идентификатор стратегии памяти.
- * @return Строковое название стратегии.
- */
+/** @brief Возвращает название стратегии памяти для вывода и CSV (реализация). */
 const char* strategyName(MemoryStrategy strategy)
 {
     switch (strategy) {
@@ -805,12 +849,8 @@ const char* strategyName(MemoryStrategy strategy)
 /**
  * @brief Проверяет поддержку concurrent managed access текущим GPU.
  *
- * Свойство используется для определения возможности включения
- * стратегии UnifiedPrefetch в набор экспериментов.
- *
- * @return true, если concurrentManagedAccess ненулевой;
- *         false, если свойство отсутствует или сведения об устройстве
- *         получить не удалось.
+ * @note Ошибки запросов не бросаются: состояние сбрасывается
+ *       cudaGetLastError, возвращается false.
  */
 bool isUnifiedPrefetchSupported()
 {
@@ -832,6 +872,9 @@ bool isUnifiedPrefetchSupported()
 
 /**
  * @brief Выводит информацию о текущем CUDA-устройстве.
+ *
+ * @note Часть полей убрана из cudaDeviceProp в CUDA 13, поэтому
+ *       таймаут, частота и overlap читаются через cudaDeviceGetAttribute.
  */
 void printGPUInfo()
 {
@@ -877,9 +920,9 @@ void printGPUInfo()
     std::cout << "Max grid size: "
               << properties.maxGridSize[0] << ' ' << properties.maxGridSize[1] << ' ' << properties.maxGridSize[2] <<'\n';
     std::cout << "Clock rate: "
-              << clockKHz << '\n'; 
+              << clockKHz << '\n';
     std::cout << "Total constant memory: "
-              << properties.totalConstMem << '\n';          
+              << properties.totalConstMem << '\n';
     std::cout << "Texture alignment: "
               << properties.textureAlignment << '\n';
     std::cout << "Device overlap: "
@@ -892,15 +935,9 @@ void printGPUInfo()
 }
 
 /**
- * @brief Запускает один эксперимент для выбранного алгоритма и стратегии памяти.
+ * @brief Диспетчеризация одного эксперимента по стратегии памяти.
  *
- * @param algorithm Алгоритм умножения матриц.
- * @param strategy Стратегия размещения и передачи данных.
- * @param A Входная матрица A размера N x N.
- * @param B Входная матрица B размера N x N.
- * @param C Выходная матрица C размера N x N.
- * @param N Размер матриц.
- * @return Времена передачи данных, вычисления и полного выполнения.
+ * @note Полные матрицы -> runFullMatrix; потоковые стратегии -> runStreaming.
  */
 Timing runOneCase(
     Algorithm algorithm,
@@ -943,15 +980,7 @@ Timing runOneCase(
     }
 }
 
-/**
- * @brief Вычисляет медиану набора измерений.
- *
- * Для чётного количества значений возвращает среднее двух центральных
- * элементов отсортированного набора. Для пустого набора возвращает 0.
- *
- * @param values Набор измеренных значений.
- * @return Медиана в миллисекундах либо 0.0 для пустого набора.
- */
+/** @brief Медиана набора измерений (реализация; см. benchmark.hpp). */
 double median(std::vector<double> values)
 {
     if (values.empty()) {
@@ -969,14 +998,7 @@ double median(std::vector<double> values)
     return values[middle];
 }
 
-/**
- * @brief Возвращает минимальное значение набора измерений.
- *
- * Для пустого набора возвращает 0.0.
- *
- * @param values Набор измеренных значений.
- * @return Минимальное значение либо 0.0 для пустого набора.
- */
+/** @brief Минимум набора измерений (реализация; см. benchmark.hpp). */
 double minimum(const std::vector<double>& values)
 {
     if (values.empty()) {
@@ -986,10 +1008,7 @@ double minimum(const std::vector<double>& values)
     return *std::min_element(values.begin(), values.end());
 }
 
-/**
- * @brief Записывает строку заголовков CSV-файла.
- * @param file Открытый поток выходного CSV-файла.
- */
+/** @brief Записывает строку заголовков CSV-файла (реализация). */
 void writeCSVHeader(std::ofstream& file)
 {
     file
@@ -1125,12 +1144,14 @@ void writeCSVRow(
     }
 }
 
+/** @brief Проверяет допустимость размера CUDA-блока (реализация). */
 bool isSupportedBlockSize(int blockSize)
 {
     return blockSize == 2 || blockSize == 4 || blockSize == 8 ||
     blockSize == 16 || blockSize == 32;
 }
 
+/** @brief Задаёт размер CUDA-блока (реализация; см. benchmark.hpp). */
 void setBlockSize(int blockSize)
 {
     if (!isSupportedBlockSize(blockSize)) {
@@ -1140,6 +1161,7 @@ void setBlockSize(int blockSize)
     g_blockSize = blockSize;
 }
 
+/** @brief Возвращает текущий размер CUDA-блока (реализация). */
 int getBlockSize()
 {
     return g_blockSize;
@@ -1147,8 +1169,21 @@ int getBlockSize()
 
 #ifdef __linux__
 
+/**
+ * @brief RAII-обёртка для временного изменения CPU affinity (привязки к ядру).
+ *
+ * @details На время замера CPU-бенчмарка поток закрепляется на указанном
+ *          ядре (обычно самом быстром P-core), чтобы планировщик не
+ *          переносил его между ядрами разной производительности.
+ *          Исходная маска affinity восстанавливается в деструкторе.
+ */
 class CpuAffinityGuard {
 public:
+    /**
+     * @brief Закрепляет текущий поток на cpuId.
+     * @param cpuId Номер логического CPU (0 <= cpuId < CPU_SETSIZE).
+     * @throws std::runtime_error при некорректном id или ошибке sched_*.
+     */
     explicit CpuAffinityGuard(int cpuId)
     {
         if (cpuId < 0 || cpuId >= CPU_SETSIZE) {
@@ -1181,6 +1216,7 @@ public:
     CpuAffinityGuard(const CpuAffinityGuard&) = delete;
     CpuAffinityGuard& operator=(const CpuAffinityGuard&) = delete;
 
+    /** @brief Восстанавливает исходную маску affinity (без исключений). */
     ~CpuAffinityGuard()
     {
         if (active_) {
@@ -1192,12 +1228,20 @@ public:
     }
 
 private:
-    cpu_set_t oldMask_{};
-    bool active_ = false;
+    cpu_set_t oldMask_{}; ///< Исходная маска affinity для восстановления.
+    bool active_ = false; ///< true, если привязка была успешно установлена.
 };
 
 #endif
 
+/**
+ * @brief Измеряет время последовательного CPU-умножения (реализация).
+ *
+ * @note Накопление в BASE_TYPE (не double, как в computeCPU-эталоне):
+ *       baseline должен отражать реальную скорость наивного кода.
+ *       Выделение C выполняется вне измеряемого участка; прогрев —
+ *       NUM_WARMUP запусков, измерения — NUM_REPEATS, результат — медиана.
+ */
 double benchmarkCPU(
     const std::vector<BASE_TYPE>& A,
     const std::vector<BASE_TYPE>& B,
@@ -1274,6 +1318,12 @@ double benchmarkCPU(
     return median(measurements);
 }
 
+/**
+ * @brief Собирает характеристики GPU и пики (реализация).
+ *
+ * @note Версия CUDA форматируется как major.minor из cudaRuntimeGetVersion
+ *       (например, 12060 -> "12.6").
+ */
 GPUInfo getGPUInfo() {
     GPUInfo info;
 
@@ -1294,9 +1344,7 @@ GPUInfo getGPUInfo() {
     return info;
 }
 
-/**
- * @brief Записывает строку CSV с экранированием специальных символов.
- */
+/** @brief Записывает строку CSV с экранированием (реализация). */
 void writeCSVString(std::ofstream& file, const std::string& value)
 {
     file << '"';
@@ -1316,12 +1364,7 @@ void writeCSVString(std::ofstream& file, const std::string& value)
     file << '"';
 }
 
-/**
- * @brief Записывает числовое поле CSV.
- *
- * Нулевые, отрицательные и некорректные значения
- * выводятся пустым полем.
- */
+/** @brief Записывает числовое поле CSV (реализация; 0/NaN/Inf -> пусто). */
 void writeCSVNumber(std::ofstream& file, double value)
 {
     if (isValidTime(value)) {
@@ -1330,11 +1373,13 @@ void writeCSVNumber(std::ofstream& file, double value)
 }
 
 /**
- * @brief Рассчитывает производные метрики всех алгоритмов.
+ * @brief Рассчитывает производные метрики всех алгоритмов (реализация).
  *
- * GFLOPS = 2 * N^3 / время. Доля пика = достигнутая производительность /
- * теоретический пик (см. peak.hpp). Сравнение с Naive выполняется внутри
- * одинаковой конфигурации N, Block, Precision и Strategy.
+ * @note Три прохода: (1) абсолютные метрики каждой строки — GFLOPS,
+ *       доля пика, speedup CPU, пропускная способность; (2) speedup
+ *       относительно Naive в той же конфигурации; (3) speedup
+ *       относительно Pageable для той же пары N/Algorithm.
+ *       Строки с verified = false сохраняются без производных метрик.
  */
 void calculateBenchmarkMetrics(
     std::vector<BenchmarkResult>& results,

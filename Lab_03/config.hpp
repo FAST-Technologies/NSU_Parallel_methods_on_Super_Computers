@@ -1,4 +1,3 @@
-
 /**
  * @file config.hpp
  * @brief Общая конфигурация лабораторной работы №3.
@@ -7,8 +6,8 @@
  *          и параметров проведения бенчмаркинга.
  *
  * @author F.A.S.T. DEVELOPMENT aka Ямщиков Владимир, группа 26162.
- * @date 15.11.2026.
- * @version 2.0.
+ * @date 02.12.2026.
+ * @version 3.1.
  */
 
 #pragma once
@@ -32,6 +31,13 @@ using BASE_TYPE = double;
 using BASE_TYPE = float;
 #endif
 
+/**
+ * @brief Размер стороны тайла по умолчанию.
+ *
+ * @details Переопределяется определением MATRIX_TILE_SIZE при конфигурации
+ *          проекта через CMake. Значение по умолчанию — 32 (блок 32x32,
+ *          1024 потока — максимум для большинства архитектур).
+ */
 #ifndef MATRIX_TILE_SIZE
 #define MATRIX_TILE_SIZE 32
 #endif
@@ -54,6 +60,9 @@ static_assert(
 
 /**
  * @brief Количество CUDA streams в потоковом бенчмарке.
+ *
+ * @note Используется также verifyRows() для проверки строк на границах
+ *       чанков потоковых стратегий.
  */
 inline constexpr int NUM_STREAMS = 4;
 
@@ -75,6 +84,9 @@ inline constexpr int NUM_WARMUP = 1;
  *
  * @details Каждый элемент задаёт размер матриц A, B и C:
  *          A(N x N), B(N x N), C(N x N).
+ *
+ * @note Память на одну матрицу: N^2 * sizeof(BASE_TYPE).
+ *       Например, N = 8192, double — 512 МиБ на матрицу.
  */
 inline constexpr int MATRIX_SIZES[] = {
     256, 512, 1024, 2048, 4096, 8192
@@ -85,4 +97,3 @@ inline constexpr int MATRIX_SIZES[] = {
  */
 inline constexpr std::size_t NUM_MATRIX_SIZES =
     sizeof(MATRIX_SIZES) / sizeof(MATRIX_SIZES[0]);
-
