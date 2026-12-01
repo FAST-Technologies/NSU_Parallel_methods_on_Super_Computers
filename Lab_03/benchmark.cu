@@ -504,20 +504,20 @@ Timing runFullMatrix(
     return timing;
 }
 
-/** @brief Суммарная длина объединения интервалов (перекрытия считаются раз). */
-double unionLength(std::vector<std::pair<double, double>> intervals)
-{
-    std::sort(intervals.begin(), intervals.end());
-    double total = 0.0;
-    double coveredUntil = -std::numeric_limits<double>::infinity();
-    for (const auto& [begin, end] : intervals) {
-        if (end > coveredUntil) {
-            total += end - std::max(begin, coveredUntil);
-            coveredUntil = end;
-        }
-    }
-    return total;
-}
+// /** @brief Суммарная длина объединения интервалов (перекрытия считаются раз). */
+// double unionLength(std::vector<std::pair<double, double>> intervals)
+// {
+//     std::sort(intervals.begin(), intervals.end());
+//     double total = 0.0;
+//     double coveredUntil = -std::numeric_limits<double>::infinity();
+//     for (const auto& [begin, end] : intervals) {
+//         if (end > coveredUntil) {
+//             total += end - std::max(begin, coveredUntil);
+//             coveredUntil = end;
+//         }
+//     }
+//     return total;
+// }
 
 /** @brief События одного stream. */
 struct StreamEvents {
@@ -536,11 +536,17 @@ struct StreamBuffers {
  *
  * Матрица B передаётся на GPU один раз и используется всеми streams.
  *
- * H2D и D2H - максимальные длительности соответствующих передач среди
- * streams (для H2D плюс передача B). Kernel - суммарное время, в течение
- * которого выполнялся хотя бы один из участков ядра (объединение интервалов).
- * Максимум по streams здесь не годится: при последовательном выполнении ядер
- * на одном GPU он завышал бы GFLOPS почти в NUM_STREAMS раз.
+ * H2D включает передачу B и общий временной интервал передач частей A.
+ * Kernel — интервал от начала самого раннего ядра до завершения
+ * самого позднего ядра.
+ * D2H — общий временной интервал передач частей C.
+ *
+ * Интервалы отдельных этапов могут перекрываться при параллельном
+ * выполнении операций в разных streams, поэтому их сумма не обязана
+ * совпадать с Total.
+ *
+ * Total включает выделение и освобождение ресурсов, подготовку
+ * host-буферов, передачи данных и вычисления.
  *
  * @throws CudaError при ошибке CUDA или cuBLAS.
  */
@@ -677,26 +683,66 @@ Timing runStreaming(
             CUDA_CHECK(cudaStreamSynchronize(streams[i].get()));
         }
 
-        double maxH2D = 0.0;
-        double maxD2H = 0.0;
-        std::vector<std::pair<double, double>> kernelIntervals;
+        
+        double firstH2DStart = std::numeric_limits<double>::infinity();
+        double lastH2DStop = 0.0;
+
+        double firstKernelStart = std::numeric_limits<double>::infinity();
+        double lastKernelStop = 0.0;
+
+        double firstD2HStart = std::numeric_limits<double>::infinity();
+        double lastD2HStop = 0.0;
 
         for (int i = 0; i < streamCount; ++i) {
             if (rowCounts[i] == 0) {
                 continue;
             }
-            maxH2D = std::max(maxH2D, eventElapsed(
-                events[i].h2dStart.get(), events[i].h2dStop.get()));
-            maxD2H = std::max(maxD2H, eventElapsed(
-                events[i].d2hStart.get(), events[i].d2hStop.get()));
-            kernelIntervals.emplace_back(
-                eventElapsed(reference.get(), events[i].kernelStart.get()),
-                eventElapsed(reference.get(), events[i].kernelStop.get()));
+
+            // Все временные отметки отсчитываются от reference.
+            // Остальные streams ожидают reference через cudaStreamWaitEvent().
+
+            const double h2dStart =
+                eventElapsed(reference.get(), events[i].h2dStart.get());
+
+            const double h2dStop =
+                eventElapsed(reference.get(), events[i].h2dStop.get());
+
+            const double kernelStart =
+                eventElapsed(reference.get(), events[i].kernelStart.get());
+
+            const double kernelStop =
+                eventElapsed(reference.get(), events[i].kernelStop.get());
+
+            const double d2hStart =
+                eventElapsed(reference.get(), events[i].d2hStart.get());
+
+            const double d2hStop =
+                eventElapsed(reference.get(), events[i].d2hStop.get());
+
+            firstH2DStart = std::min(firstH2DStart, h2dStart);
+            lastH2DStop = std::max(lastH2DStop, h2dStop);
+
+            firstKernelStart = std::min(firstKernelStart, kernelStart);
+            lastKernelStop = std::max(lastKernelStop, kernelStop);
+
+            firstD2HStart = std::min(firstD2HStart, d2hStart);
+            lastD2HStop = std::max(lastD2HStop, d2hStop);
         }
 
-        timing.h2d = bUploadTime + maxH2D;
-        timing.kernel = unionLength(std::move(kernelIntervals));
-        timing.d2h = maxD2H;
+        // H2D включает отдельную передачу B и общий интервал
+        // передач частей A.
+        timing.h2d =
+            bUploadTime + (lastH2DStop - firstH2DStart);
+
+        // Kernel — временной интервал от начала самого раннего
+        // ядра до завершения самого позднего.
+        timing.kernel =
+            lastKernelStop - firstKernelStart;
+
+        // D2H — общий временной интервал передачи частей C.
+        timing.d2h =
+            lastD2HStop - firstD2HStart;
+
 
         if (usePinned) {
             for (int i = 0; i < streamCount; ++i) {
