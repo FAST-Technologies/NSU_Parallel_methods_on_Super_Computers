@@ -15,6 +15,7 @@
 #pragma once
 
 #include "config.hpp"
+#include "peak.hpp"
 
 #include <fstream>
 #include <string>
@@ -47,9 +48,9 @@ enum class MemoryStrategy {
  *
  * @details Все значения времени представлены в миллисекундах.
  *
- *          Для потоковых стратегий H2D, Kernel и D2H представляют
- *          максимальные длительности соответствующих операций
- *          среди CUDA streams, а не последовательные составляющие Total.
+ *          Для потоковых стратегий H2D и D2H - максимальные длительности
+ *          передач среди CUDA streams, Kernel - объединение интервалов
+ *          выполнения ядер. Это не последовательные составляющие Total.
  *
  *          Total измеряется отдельно и включает полную стоимость
  *          одного запуска: подготовку host-буферов, создание CUDA-ресурсов,
@@ -65,8 +66,10 @@ enum class MemoryStrategy {
  *    Unified Prefetch: заполнение + явный prefetch на GPU.
  *  - Total: от начала подготовки host-буферов (в т.ч. pinned) до освобождения
  *    GPU-ресурсов. cuBLAS-handle создаётся один раз и в Total не входит.
- *  - GFLOPS_Kernel для потоковых стратегий приближённый: Kernel там это максимум
- *    по streams, а чанки выполняются перекрываясь.
+ *  - D2H для Pageable/Pinned: только передача GPU -> CPU; копирование из
+ *    pinned-буфера в std::vector входит в Total.
+ *  - Kernel для потоковых стратегий может включать простои между участками,
+ *    только если они перекрыты другим интервалом ядра.
  */
 struct Timing {
     double h2d = 0.0;     ///< Время передачи данных с CPU на GPU.
@@ -76,17 +79,13 @@ struct Timing {
 };
 
 /**
- * @brief Характеристики CUDA-устройства.
- *
- * Пиковые FP32/FP64 значения задаются только при наличии
- * достоверных характеристик конкретного GPU.
+ * @brief Характеристики CUDA-устройства и теоретические пики.
  */
 struct GPUInfo {
     std::string name;
     std::string cudaVersion;
-
-    double peakFP32TFLOPS = 0.0;
-    double peakFP64TFLOPS = 0.0;
+    GpuPeak gpu;
+    CpuPeak cpu;
 };
 
 /**
@@ -95,37 +94,23 @@ struct GPUInfo {
  * @details Содержит размер матриц, названия использованного алгоритма
  *          и стратегии памяти, медианные значения времени выполнения,
  *          минимальное полное время и результат проверки корректности.
+ *          Нулевое значение числового поля означает "не определено"
+ *          и записывается в CSV пустым полем.
  */
 struct BenchmarkResult {
-    // int N = 0;                  ///< Размер квадратных матриц N x N.
-    // int blockSize = 0;           ///< Размер стороны CUDA-блока (тайла).
-    // int threadsPerBlock = 0;
-
-    // std::string strategy;       ///< Название стратегии управления памятью.
-    // std::string algorithm;      ///< Название вычислительного алгоритма.
-
-    // std::string precision;      ///< "f32" или "f64".
-    // double gflopsKernel = 0.0;  ///< 2*N^3 / медианное время ядра, GFLOPS.
-    // double gflopsTotal = 0.0;   ///< 2*N^3 / медианное полное время, GFLOPS.
-
-    // double h2dMedian = 0.0;     ///< Медианное время передачи H2D, мс.
-    // double kernelMedian = 0.0;  ///< Медианное время выполнения ядра, мс.
-    // double d2hMedian = 0.0;     ///< Медианное время передачи D2H, мс.
-    // double totalMedian = 0.0;   ///< Медианное полное время выполнения, мс.
-
-    // double totalMin = 0.0;      ///< Минимальное полное время выполнения, мс.
-
-    // bool verified = false;      ///< Результат проверки корректности вычислений.
-
-     int N = 0;
-    int blockSize = 0;
+    int N = 0; ///< Размер квадратных матриц N x N.
+    int blockSize = 0; ///< Размер стороны CUDA-блока (тайла).
     int threadsPerBlock = 0;
+    int gridX = 0;              ///< Решётка блоков по X (0 для cuBLAS).
+    int gridY = 0;              ///< Решётка блоков по Y (для streams - на один chunk).
 
-    std::string precision;
-    std::string strategy;
-    std::string algorithm;
+    std::string precision; ///< "f32" или "f64".
+    std::string strategy; ///< Название стратегии управления памятью.
+    std::string algorithm; ///< Название вычислительного алгоритма.
 
-    bool verified = false;
+    std::string status = "OK";  ///< OK, VERIFY_FAILED, OUT_OF_MEMORY, ERROR.
+    std::string error;          ///< Текст ошибки.
+    bool verified = false; ///< Результат проверки корректности вычислений.
 
     std::string gpuName;
     std::string cudaVersion;
@@ -134,34 +119,48 @@ struct BenchmarkResult {
     double cpuMs = 0.0;
 
     // Исходные времена GPU.
-    double h2dMedian = 0.0;
-    double kernelMedian = 0.0;
-    double d2hMedian = 0.0;
-    double totalMedian = 0.0;
-    double totalMin = 0.0;
+    double h2dMedian = 0.0; ///< Медианное время передачи H2D, мс.
+    double kernelMedian = 0.0; ///< Медианное время выполнения ядра, мс.
+    double d2hMedian = 0.0; ///< Медианное время передачи D2H, мс.
+    double totalMedian = 0.0; ///< Медианное полное время выполнения, мс.
+    double totalMin = 0.0; ///< Минимальное полное время выполнения, мс.
 
+    // Объём вычислений: 2 * N^3.
+    double flopCount = 0.0;
+
+    // CPU: достигнутая производительность и доля пика одного ядра.
+    double cpuGflops = 0.0;
+    double cpuPeakUtilizationPct = 0.0;
+    
     // Speedup относительно Naive.
     double speedupNaiveKernel = 0.0;
     double speedupNaiveTotal = 0.0;
+
+    // Speedup относительно стратегии Pageable.
+    double speedupPageableKernel = 0.0;
+    double speedupPageableTotal = 0.0;
 
     // Speedup относительно CPU.
     double speedupCPUKernel = 0.0;
     double speedupCPUTotal = 0.0;
 
-    // Относительная эффективность по числу потоков в блоке.
-    double efficiencyKernelPct = 0.0;
-    double efficiencyTotalPct = 0.0;
+    // Пропускная способность копирования (только Pageable и Pinned).
+    double h2dGBps = 0.0;
+    double d2hGBps = 0.0;
 
-    // Производительность.
-    double equivalentGflopsH2D = 0.0;
-    double gflopsKernel = 0.0;
-    double equivalentGflopsD2H = 0.0;
-    double gflopsTotal = 0.0;
+    // // Производительность.
+    // double equivalentGflopsH2D = 0.0;
+    // double gflopsKernel = 0.0; ///< 2*N^3 / медианное время ядра, GFLOPS.
+    // double equivalentGflopsD2H = 0.0;
+    // double gflopsTotal = 0.0; ///< 2*N^3 / медианное полное время, GFLOPS.
 
+    // Производительность GPU.
+    double gflopsKernel = 0.0; ///< 2*N^3 / медианное время ядра, GFLOPS.
+    double gflopsTotal = 0.0; ///< 2*N^3 / медианное полное время, GFLOPS.
     double tflopsKernel = 0.0;
     double tflopsTotal = 0.0;
 
-    // Опциональная загрузка паспортного пика GPU.
+    // Доля теоретического пика GPU.
     double peakUtilizationKernelPct = 0.0;
     double peakUtilizationTotalPct = 0.0;
 };
@@ -246,7 +245,9 @@ double benchmarkCPU(
  * @brief Рассчитывает производные метрики для результатов эксперимента.
  *
  * Сопоставляет алгоритмы с Naive в пределах одинаковых
- * N, Block, Precision и Strategy.
+ * N, Block, Precision и Strategy, а стратегии памяти — с Pageable
+ * в пределах одинаковых N, Block, Precision и Algorithm.
+ * В results должны находиться результаты всех стратегий для одного N.
  */
 void calculateBenchmarkMetrics(
     std::vector<BenchmarkResult>& results,
@@ -263,10 +264,13 @@ void writeCSVHeader(std::ofstream& file);
  * @brief Записывает результаты одного эксперимента в CSV-файл.
  * @param file Открытый поток выходного CSV-файла.
  * @param result Структура с результатами эксперимента.
+ * @param info Характеристики устройства.
+ * @throws std::runtime_error если запись не удалась.
  */
 void writeCSVRow(
     std::ofstream& file,
-    const BenchmarkResult& result
+    const BenchmarkResult& result,
+    const GPUInfo& info
 );
 
 /**
@@ -319,11 +323,12 @@ void writeCSVNumber(std::ofstream& file, double value);
 /**
  * @brief Рассчитывает производные метрики всех алгоритмов.
  *
- * Сравнение выполняется только внутри одинаковой конфигурации:
- * N, Block, Precision и Strategy.
- *
- * Для SpeedupNaive используется соответствующая строка Naive.
- * Недостоверные результаты не участвуют в сравнении.
+ * SpeedupNaive сравнивает алгоритмы при одинаковых N, Block, Precision
+ * и Strategy. SpeedupPageable сравнивает стратегии при одинаковых N,
+ * Block, Precision и Algorithm.
+ * Недостоверные результаты и невалидные базовые времена не участвуют
+ * в сравнении. Для расчёта SpeedupPageable results должны содержать
+ * все стратегии памяти для одного N.
  *
  * @param results Результаты всех алгоритмов одной конфигурации.
  * @param gpuInfo Характеристики GPU.

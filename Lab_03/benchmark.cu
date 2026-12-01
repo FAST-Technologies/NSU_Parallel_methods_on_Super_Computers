@@ -27,8 +27,10 @@
 #include <iomanip>
 #include <limits>
 #include <numeric>
-#include <iomanip>
 #include <sstream>
+#include <stdexcept>
+#include <utility>
+#include <memory>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -68,9 +70,10 @@ const char* cublasStatusName(cublasStatus_t status)
     do {                                                                     \
         const cublasStatus_t status_ = (call);                               \
         if (status_ != CUBLAS_STATUS_SUCCESS) {                              \
-            std::cerr << "cuBLAS Error: " << cublasStatusName(status_)       \
-                      << " at " << __FILE__ << ":" << __LINE__ << '\n';      \
-            std::exit(EXIT_FAILURE);                                         \
+            throw CudaError(                                                 \
+                std::string("cuBLAS: ") + cublasStatusName(status_) +        \
+                    " at " + __FILE__ + ":" + std::to_string(__LINE__),      \
+                status_ == CUBLAS_STATUS_ALLOC_FAILED);                      \
         }                                                                    \
     } while (0)
 
@@ -140,6 +143,18 @@ void launchCublasGemm(
 }
 
 using Clock = std::chrono::steady_clock;
+
+/** @brief Проверяет, является ли время (или метрика) допустимым значением. */
+bool isValidTime(double value)
+{
+    return std::isfinite(value) && value > 0.0;
+}
+
+/** @brief Проверяет, относится ли точность к FP64. */
+bool isDoublePrecision(const std::string& precision)
+{
+    return precision == "f64";
+}
 
 /**
  * @brief Вычисляет продолжительность интервала времени в миллисекундах.
@@ -282,9 +297,9 @@ void launchAlgorithm(
                 case 8: launchStaticTiled<8>(grid, stream, d_A, d_B, d_C, N, rows); break; 
                 case 16: launchStaticTiled<16>(grid, stream, d_A, d_B, d_C, N, rows); break; 
                 case 32: launchStaticTiled<32>(grid, stream, d_A, d_B, d_C, N, rows); break; 
-                default: 
-                    std::cerr << "Unsupported block size: " << bs << '\n'; 
-                    std::exit(EXIT_FAILURE); 
+                default:
+                    throw std::invalid_argument(
+                        "Unsupported block size: " + std::to_string(bs));
                 } 
                 break;
 
@@ -299,8 +314,7 @@ void launchAlgorithm(
 
         case Algorithm::cuBLAS:
             if (handle == nullptr) {
-                std::cerr << "cuBLAS handle is null\n";
-                std::exit(EXIT_FAILURE);
+                throw std::logic_error("cuBLAS handle is null");
             }
 
             launchCublasGemm<BASE_TYPE>(
@@ -313,16 +327,38 @@ void launchAlgorithm(
 }
 
 /**
+ * @brief Дожидается завершения всех операций GPU при выходе из области.
+ *
+ * @details Объявляется после буферов, поэтому разрушается раньше них: при
+ *          ошибке память не освобождается, пока ею пользуется асинхронная
+ *          операция. cuBLAS-handle'ы отвязываются от удаляемых streams.
+ */
+struct DrainGuard {
+    std::vector<cublasHandle_t> boundHandles;
+
+    ~DrainGuard()
+    {
+        cudaWarn(cudaDeviceSynchronize(), "cudaDeviceSynchronize");
+        for (cublasHandle_t handle : boundHandles) {
+            if (cublasSetStream(handle, nullptr) != CUBLAS_STATUS_SUCCESS) {
+                std::cerr << "Warning: cublasSetStream(nullptr) failed\n";
+            }
+        }
+    }
+};
+
+/**
  * @brief Выполняет умножение матриц, полностью размещая рабочие данные
  *        в соответствующих буферах памяти GPU.
  *
  * Поддерживаются стратегии Pageable, Pinned, UnifiedPrefetch
  * и UnifiedManaged.
  *
- * Измеряются время передачи входных данных на GPU (H2D),
- * время выполнения алгоритма и время получения результата (D2H).
- * Полное время включает выделение pinned-буферов и копирование данных в них и 
- * обратно (для Pinned), выделение и освобождение ресурсов GPU. Создание cuBLAS-handle не входит.
+ * H2D и D2H для Pageable/Pinned содержат только передачу между CPU и GPU.
+ * Выделение pinned-буферов, копирование в них и обратно, выделение и
+ * освобождение ресурсов GPU входят в Total. Создание cuBLAS-handle не входит.
+ *
+ * @throws CudaError при ошибке CUDA или cuBLAS.
  *
  * @param algorithm Алгоритм умножения матриц.
  * @param strategy Стратегия управления памятью.
@@ -349,173 +385,158 @@ Timing runFullMatrix(
 
     const auto totalStart = Clock::now();
 
-    const std::size_t matrixElements =
-        static_cast<std::size_t>(N) * static_cast<std::size_t>(N);
-    const std::size_t matrixBytes = matrixElements * sizeof(BASE_TYPE);
+    // Область видимости ресурсов: их освобождение входит в Total.
+    {
+        const std::size_t matrixElements =
+            static_cast<std::size_t>(N) * static_cast<std::size_t>(N);
+        const std::size_t matrixBytes = matrixElements * sizeof(BASE_TYPE);
 
-    const bool usePinned = (strategy == MemoryStrategy::Pinned);
-    const bool useManaged =
-        strategy == MemoryStrategy::UnifiedPrefetch ||
-        strategy == MemoryStrategy::UnifiedManaged;
+        const bool usePinned = (strategy == MemoryStrategy::Pinned);
+        const bool useManaged =
+            strategy == MemoryStrategy::UnifiedPrefetch ||
+            strategy == MemoryStrategy::UnifiedManaged;
 
-    BASE_TYPE* d_A = nullptr;
-    BASE_TYPE* d_B = nullptr;
-    BASE_TYPE* d_C = nullptr;
+        CudaBuffer<BASE_TYPE, MemoryKind::PinnedHost> pinnedA, pinnedB, pinnedC;
+        CudaBuffer<BASE_TYPE, MemoryKind::Device> deviceA, deviceB, deviceC;
+        CudaBuffer<BASE_TYPE, MemoryKind::Managed> managedA, managedB, managedC;
+        CudaEvent kernelStart, kernelStop;
+        DrainGuard drain;
 
-    BASE_TYPE* h_A = const_cast<BASE_TYPE*>(A.data());
-    BASE_TYPE* h_B = const_cast<BASE_TYPE*>(B.data());
-    BASE_TYPE* h_C = C.data();
-
-    BASE_TYPE* pinned_A = nullptr;
-    BASE_TYPE* pinned_B = nullptr;
-    BASE_TYPE* pinned_C = nullptr;
-
-    if (usePinned) {
-        CUDA_CHECK(cudaMallocHost(&pinned_A, matrixBytes));
-        CUDA_CHECK(cudaMallocHost(&pinned_B, matrixBytes));
-        CUDA_CHECK(cudaMallocHost(&pinned_C, matrixBytes));
-
-        std::copy(A.begin(), A.end(), pinned_A);
-        std::copy(B.begin(), B.end(), pinned_B);
-
-        h_A = pinned_A;
-        h_B = pinned_B;
-        h_C = pinned_C;
-    }
-
-    if (useManaged) {
-        CUDA_CHECK(cudaMallocManaged(&d_A, matrixBytes));
-        CUDA_CHECK(cudaMallocManaged(&d_B, matrixBytes));
-        CUDA_CHECK(cudaMallocManaged(&d_C, matrixBytes));
-
-        const auto fillStart = Clock::now();
-        std::copy(A.begin(), A.end(), d_A);
-        std::copy(B.begin(), B.end(), d_B);
-        timing.h2d = elapsedMilliseconds(fillStart, Clock::now());
-
-        if (strategy == MemoryStrategy::UnifiedPrefetch) {
-            const auto prefetchStart = Clock::now();
-
-            CUDA_CHECK(prefetchManaged(d_A, matrixBytes, false));
-            CUDA_CHECK(prefetchManaged(d_B, matrixBytes, false));
-            CUDA_CHECK(prefetchManaged(d_C, matrixBytes, false));
-
-            CUDA_CHECK(cudaDeviceSynchronize());
-
-            timing.h2d += elapsedMilliseconds(prefetchStart, Clock::now());
-        }
-    }
-    else {
-        CUDA_CHECK(cudaMalloc(&d_A, matrixBytes));
-        CUDA_CHECK(cudaMalloc(&d_B, matrixBytes));
-        CUDA_CHECK(cudaMalloc(&d_C, matrixBytes));
-
-        const auto transferStart = Clock::now();
-
-        CUDA_CHECK(cudaMemcpy(
-            d_A, h_A, matrixBytes, cudaMemcpyHostToDevice
-        ));
-        CUDA_CHECK(cudaMemcpy(
-            d_B, h_B, matrixBytes, cudaMemcpyHostToDevice
-        ));
-
-        timing.h2d = elapsedMilliseconds(
-            transferStart, Clock::now()
-        );
-    }
-
-    cudaEvent_t kernelStart{}, kernelStop{};
-    CUDA_CHECK(cudaEventCreate(&kernelStart));
-    CUDA_CHECK(cudaEventCreate(&kernelStop));
-
-    CUDA_CHECK(cudaEventRecord(kernelStart));
-
-    launchAlgorithm(
-        algorithm,
-        d_A, d_B, d_C,
-        N, N,
-        nullptr,
-        handle
-    );
-
-    CUDA_CHECK(cudaEventRecord(kernelStop));
-    CUDA_CHECK(cudaEventSynchronize(kernelStop));
-
-    timing.kernel = eventElapsed(kernelStart, kernelStop);
-
-    const auto downloadStart = Clock::now();
-
-    if (strategy == MemoryStrategy::UnifiedPrefetch) {
-        CUDA_CHECK(prefetchManaged(d_C, matrixBytes, true));
-        CUDA_CHECK(cudaDeviceSynchronize());
-        std::copy(d_C, d_C + matrixElements, C.begin());
-        timing.d2h = elapsedMilliseconds(
-            downloadStart, Clock::now()
-        );
-    }
-    else if (strategy == MemoryStrategy::UnifiedManaged) {
-        CUDA_CHECK(cudaDeviceSynchronize());
-        std::copy(d_C, d_C + matrixElements, C.begin());
-        timing.d2h = elapsedMilliseconds(
-            downloadStart, Clock::now()
-        );
-    }
-    else {
-        CUDA_CHECK(cudaMemcpy(
-            h_C, d_C, matrixBytes, cudaMemcpyDeviceToHost
-        ));
+        const BASE_TYPE* h_A = A.data();
+        const BASE_TYPE* h_B = B.data();
+        BASE_TYPE* h_C = C.data();
 
         if (usePinned) {
-            std::copy(pinned_C, pinned_C + matrixElements, C.begin());
+            pinnedA.allocate(matrixElements);
+            pinnedB.allocate(matrixElements);
+            pinnedC.allocate(matrixElements);
+
+            std::copy(A.begin(), A.end(), pinnedA.get());
+            std::copy(B.begin(), B.end(), pinnedB.get());
+
+            h_A = pinnedA.get();
+            h_B = pinnedB.get();
+            h_C = pinnedC.get();
         }
 
-        timing.d2h = elapsedMilliseconds(
-            downloadStart, Clock::now()
-        );
-    }
+        BASE_TYPE* d_A = nullptr;
+        BASE_TYPE* d_B = nullptr;
+        BASE_TYPE* d_C = nullptr;
 
-    CUDA_CHECK(cudaEventDestroy(kernelStart));
-    CUDA_CHECK(cudaEventDestroy(kernelStop));
+        if (useManaged) {
+            managedA.allocate(matrixElements);
+            managedB.allocate(matrixElements);
+            managedC.allocate(matrixElements);
+            d_A = managedA.get();
+            d_B = managedB.get();
+            d_C = managedC.get();
 
-    CUDA_CHECK(cudaFree(d_A));
-    CUDA_CHECK(cudaFree(d_B));
-    CUDA_CHECK(cudaFree(d_C));
+            const auto fillStart = Clock::now();
+            std::copy(A.begin(), A.end(), d_A);
+            std::copy(B.begin(), B.end(), d_B);
+            timing.h2d = elapsedMilliseconds(fillStart, Clock::now());
 
-    if (usePinned) {
-        CUDA_CHECK(cudaFreeHost(pinned_A));
-        CUDA_CHECK(cudaFreeHost(pinned_B));
-        CUDA_CHECK(cudaFreeHost(pinned_C));
+            if (strategy == MemoryStrategy::UnifiedPrefetch) {
+                const auto prefetchStart = Clock::now();
+
+                CUDA_CHECK(prefetchManaged(d_A, matrixBytes, false));
+                CUDA_CHECK(prefetchManaged(d_B, matrixBytes, false));
+                CUDA_CHECK(prefetchManaged(d_C, matrixBytes, false));
+                CUDA_CHECK(cudaDeviceSynchronize());
+
+                timing.h2d += elapsedMilliseconds(prefetchStart, Clock::now());
+            }
+        }
+        else {
+            deviceA.allocate(matrixElements);
+            deviceB.allocate(matrixElements);
+            deviceC.allocate(matrixElements);
+            d_A = deviceA.get();
+            d_B = deviceB.get();
+            d_C = deviceC.get();
+
+            const auto transferStart = Clock::now();
+
+            CUDA_CHECK(cudaMemcpy(d_A, h_A, matrixBytes, cudaMemcpyHostToDevice));
+            CUDA_CHECK(cudaMemcpy(d_B, h_B, matrixBytes, cudaMemcpyHostToDevice));
+            // Для pageable-памяти cudaMemcpy может вернуться до конца DMA.
+            CUDA_CHECK(cudaDeviceSynchronize());
+
+            timing.h2d = elapsedMilliseconds(transferStart, Clock::now());
+        }
+
+        CUDA_CHECK(cudaEventRecord(kernelStart.get()));
+
+        launchAlgorithm(algorithm, d_A, d_B, d_C, N, N, nullptr, handle);
+
+        CUDA_CHECK(cudaEventRecord(kernelStop.get()));
+        CUDA_CHECK(cudaEventSynchronize(kernelStop.get()));
+
+        timing.kernel = eventElapsed(kernelStart.get(), kernelStop.get());
+
+        const auto downloadStart = Clock::now();
+
+        if (useManaged) {
+            if (strategy == MemoryStrategy::UnifiedPrefetch) {
+                CUDA_CHECK(prefetchManaged(d_C, matrixBytes, true));
+            }
+            CUDA_CHECK(cudaDeviceSynchronize());
+            std::copy(d_C, d_C + matrixElements, C.begin());
+            timing.d2h = elapsedMilliseconds(downloadStart, Clock::now());
+        }
+        else {
+            CUDA_CHECK(cudaMemcpy(h_C, d_C, matrixBytes, cudaMemcpyDeviceToHost));
+            timing.d2h = elapsedMilliseconds(downloadStart, Clock::now());
+
+            if (usePinned) {
+                std::copy(h_C, h_C + matrixElements, C.begin());
+            }
+        }
     }
 
     timing.total = elapsedMilliseconds(totalStart, Clock::now());
     return timing;
 }
 
+/** @brief Суммарная длина объединения интервалов (перекрытия считаются раз). */
+double unionLength(std::vector<std::pair<double, double>> intervals)
+{
+    std::sort(intervals.begin(), intervals.end());
+    double total = 0.0;
+    double coveredUntil = -std::numeric_limits<double>::infinity();
+    for (const auto& [begin, end] : intervals) {
+        if (end > coveredUntil) {
+            total += end - std::max(begin, coveredUntil);
+            coveredUntil = end;
+        }
+    }
+    return total;
+}
+
+/** @brief События одного stream. */
+struct StreamEvents {
+    CudaEvent h2dStart, h2dStop, kernelStart, kernelStop, d2hStart, d2hStop;
+};
+
+/** @brief Буферы одного stream. */
+struct StreamBuffers {
+    CudaBuffer<BASE_TYPE, MemoryKind::Device> deviceA, deviceC;
+    CudaBuffer<BASE_TYPE, MemoryKind::PinnedHost> pinnedA, pinnedC;
+};
+
 /**
  * @brief Выполняет умножение матриц с разделением A и C на части
  *        и распределением вычислений между несколькими CUDA streams.
  *
  * Матрица B передаётся на GPU один раз и используется всеми streams.
- * Матрицы A и C обрабатываются блоками строк.
- * Для каждой части выполняются передача входных данных,
- * вычисление и обратная передача результата.
  *
- * Времена H2D, Kernel и D2H представляют максимальные длительности
- * соответствующих стадий среди активных streams. Эти стадии могут
- * выполняться параллельно, поэтому их значения нельзя складывать
- * для получения полного времени.
+ * H2D и D2H - максимальные длительности соответствующих передач среди
+ * streams (для H2D плюс передача B). Kernel - суммарное время, в течение
+ * которого выполнялся хотя бы один из участков ядра (объединение интервалов).
+ * Максимум по streams здесь не годится: при последовательном выполнении ядер
+ * на одном GPU он завышал бы GFLOPS почти в NUM_STREAMS раз.
  *
- * Полное время измеряется отдельно и включает создание streams,
- * выделение буферов, передачу B, обработку частей и освобождение
- * ресурсов. 
- *
- * @param algorithm Алгоритм умножения матриц.
- * @param strategy Стратегия потоковой передачи данных.
- * @param A Входная матрица A размера N x N.
- * @param B Входная матрица B размера N x N.
- * @param C Выходная матрица C размера N x N.
- * @param N Размерность квадратных матриц.
- * @return Структура с измеренными временами выполнения стадий.
+ * @throws CudaError при ошибке CUDA или cuBLAS.
  */
 Timing runStreaming(
     Algorithm algorithm,
@@ -526,23 +547,10 @@ Timing runStreaming(
     int N)
 {
     Timing timing{};
-    const auto totalStart = Clock::now();
-
-    const bool usePinned =
-        strategy == MemoryStrategy::PinnedStreams;
-
-    const std::size_t matrixBytes =
-        static_cast<std::size_t>(N) * N * sizeof(BASE_TYPE);
 
     const int streamCount = std::min(NUM_STREAMS, N);
     const int rowsPerStream = (N + streamCount - 1) / streamCount;
 
-    BASE_TYPE* d_B = nullptr;
-    BASE_TYPE* pinned_B = nullptr;
-
-    const BASE_TYPE* hostB = B.data();
-
-    std::vector<cudaStream_t> streams(streamCount);
     std::vector<cublasHandle_t> handles(streamCount, nullptr);
     if (algorithm == Algorithm::cuBLAS) {
         auto& pool = streamHandlePool(streamCount);
@@ -551,229 +559,142 @@ Timing runStreaming(
         }
     }
 
-    std::vector<BASE_TYPE*> d_A(streamCount, nullptr);
-    std::vector<BASE_TYPE*> d_C(streamCount, nullptr);
+    const auto totalStart = Clock::now();
 
-    std::vector<BASE_TYPE*> pinned_A(streamCount, nullptr);
-    std::vector<BASE_TYPE*> pinned_C(streamCount, nullptr);
+    {
+        const bool usePinned = strategy == MemoryStrategy::PinnedStreams;
+        const std::size_t matrixElements = static_cast<std::size_t>(N) * N;
+        const std::size_t matrixBytes = matrixElements * sizeof(BASE_TYPE);
 
-    std::vector<cudaEvent_t> h2dStart(streamCount);
-    std::vector<cudaEvent_t> h2dStop(streamCount);
-    std::vector<cudaEvent_t> kernelStart(streamCount);
-    std::vector<cudaEvent_t> kernelStop(streamCount);
-    std::vector<cudaEvent_t> d2hStart(streamCount);
-    std::vector<cudaEvent_t> d2hStop(streamCount);
+        std::vector<CudaStream> streams(streamCount);
+        std::vector<StreamEvents> events(streamCount);
+        std::vector<StreamBuffers> buffers(streamCount);
+        CudaEvent reference;
 
-    std::vector<int> rowCounts(streamCount);
-    std::vector<int> rowOffsets(streamCount);
+        CudaBuffer<BASE_TYPE, MemoryKind::Device> deviceB;
+        CudaBuffer<BASE_TYPE, MemoryKind::PinnedHost> pinnedB;
+        DrainGuard drain;
 
-    if (usePinned) {
-        CUDA_CHECK(cudaMallocHost(&pinned_B, matrixBytes));
-        std::copy(B.begin(), B.end(), pinned_B);
-        hostB = pinned_B;
-    }
-
-    // Создание streams, буферов и событий.
-    for (int i = 0; i < streamCount; ++i) {
-        const int rowOffset = i * rowsPerStream;
-        const int rows = std::max(0, std::min(rowsPerStream, N - rowOffset));
-
-        rowOffsets[i] = rowOffset;
-        rowCounts[i] = rows;
-
-        CUDA_CHECK(cudaStreamCreateWithFlags(&streams[i], cudaStreamNonBlocking));
-
-        CUDA_CHECK(cudaEventCreate(&h2dStart[i]));
-        CUDA_CHECK(cudaEventCreate(&h2dStop[i]));
-        CUDA_CHECK(cudaEventCreate(&kernelStart[i]));
-        CUDA_CHECK(cudaEventCreate(&kernelStop[i]));
-        CUDA_CHECK(cudaEventCreate(&d2hStart[i]));
-        CUDA_CHECK(cudaEventCreate(&d2hStop[i]));
-
-        if (rows == 0) {
-            continue;
-        }
-
-        const std::size_t elems = static_cast<std::size_t>(rows) * N;
+        const BASE_TYPE* hostB = B.data();
         if (usePinned) {
-            CUDA_CHECK(cudaMallocHost(&pinned_A[i], elems * sizeof(BASE_TYPE)));
-            CUDA_CHECK(cudaMallocHost(&pinned_C[i], elems * sizeof(BASE_TYPE)));
-            const BASE_TYPE* src = A.data() + static_cast<std::size_t>(rowOffset) * N;
-            std::copy(src, src + elems, pinned_A[i]);
-        }
-        if (algorithm == Algorithm::cuBLAS) {
-            CUBLAS_CHECK(cublasSetStream(handles[i], streams[i]));
-        }
-    }
-    CUDA_CHECK(cudaDeviceSynchronize());
-
-    CUDA_CHECK(cudaMalloc(&d_B, matrixBytes));
-    for (int i = 0; i < streamCount; ++i) {
-        if (rowCounts[i] == 0) continue;
-        const std::size_t chunkBytes =
-            static_cast<std::size_t>(rowCounts[i]) * N * sizeof(BASE_TYPE);
-        CUDA_CHECK(cudaMalloc(&d_A[i], chunkBytes));
-        CUDA_CHECK(cudaMalloc(&d_C[i], chunkBytes));
-    }
-    CUDA_CHECK(cudaDeviceSynchronize());
-
-    const auto bUploadStart = Clock::now();
-
-    CUDA_CHECK(cudaMemcpyAsync(
-        d_B,
-        hostB,
-        matrixBytes,
-        cudaMemcpyHostToDevice,
-        streams[0]
-    ));
-    CUDA_CHECK(cudaStreamSynchronize(streams[0]));
-
-    const double bUploadTime = elapsedMilliseconds(
-        bUploadStart, Clock::now()
-    );
-
-    // Запуск независимых частей вычисления.
-    for (int i = 0; i < streamCount; ++i) {
-        const int rows = rowCounts[i];
-        if (rows == 0) {
-            continue;
+            pinnedB.allocate(matrixElements);
+            std::copy(B.begin(), B.end(), pinnedB.get());
+            hostB = pinnedB.get();
         }
 
-        const int rowOffset = rowOffsets[i];
+        std::vector<int> rowCounts(streamCount, 0);
+        std::vector<std::size_t> offsets(streamCount, 0);
 
-        const BASE_TYPE* hostA = usePinned
-            ? pinned_A[i]
-            : A.data() + static_cast<std::size_t>(rowOffset) * N;
+        for (int i = 0; i < streamCount; ++i) {
+            const int rowOffset = i * rowsPerStream;
+            const int rows = std::max(0, std::min(rowsPerStream, N - rowOffset));
+            rowCounts[i] = rows;
+            offsets[i] = static_cast<std::size_t>(rowOffset) * N;
 
-        BASE_TYPE* hostC = usePinned
-            ? pinned_C[i]
-            : C.data() + static_cast<std::size_t>(rowOffset) * N;
+            if (rows == 0) {
+                continue;
+            }
 
-        const std::size_t chunkBytes =
-            static_cast<std::size_t>(rows) * N * sizeof(BASE_TYPE);
+            const std::size_t elements = static_cast<std::size_t>(rows) * N;
+            if (usePinned) {
+                buffers[i].pinnedA.allocate(elements);
+                buffers[i].pinnedC.allocate(elements);
+                std::copy(A.data() + offsets[i], A.data() + offsets[i] + elements,
+                          buffers[i].pinnedA.get());
+            }
+            buffers[i].deviceA.allocate(elements);
+            buffers[i].deviceC.allocate(elements);
 
-        CUDA_CHECK(cudaEventRecord(h2dStart[i], streams[i]));
-
-        CUDA_CHECK(cudaMemcpyAsync(
-            d_A[i],
-            hostA,
-            chunkBytes,
-            cudaMemcpyHostToDevice,
-            streams[i]
-        ));
-
-        CUDA_CHECK(cudaEventRecord(h2dStop[i], streams[i]));
-        CUDA_CHECK(cudaEventRecord(kernelStart[i], streams[i]));
-
-        launchAlgorithm(
-            algorithm,
-            d_A[i],
-            d_B,
-            d_C[i],
-            N,
-            rows,
-            streams[i],
-            handles[i]
-        );
-
-        CUDA_CHECK(cudaEventRecord(kernelStop[i], streams[i]));
-        CUDA_CHECK(cudaEventRecord(d2hStart[i], streams[i]));
-
-        CUDA_CHECK(cudaMemcpyAsync(
-            hostC,
-            d_C[i],
-            chunkBytes,
-            cudaMemcpyDeviceToHost,
-            streams[i]
-        ));
-
-        CUDA_CHECK(cudaEventRecord(d2hStop[i], streams[i]));
-    }
-
-    // Ожидание завершения всех streams.
-    for (int i = 0; i < streamCount; ++i) {
-        CUDA_CHECK(cudaStreamSynchronize(streams[i]));
-    }
-
-    double maxH2D = 0.0;
-    double maxKernel = 0.0;
-    double maxD2H = 0.0;
-
-    for (int i = 0; i < streamCount; ++i) {
-        if (rowCounts[i] == 0) {
-            continue;
+            if (algorithm == Algorithm::cuBLAS) {
+                CUBLAS_CHECK(cublasSetStream(handles[i], streams[i].get()));
+                drain.boundHandles.push_back(handles[i]);
+            }
         }
 
-        maxH2D = std::max(
-            maxH2D, eventElapsed(h2dStart[i], h2dStop[i])
-        );
-        maxKernel = std::max(
-            maxKernel, eventElapsed(kernelStart[i], kernelStop[i])
-        );
-        maxD2H = std::max(
-            maxD2H, eventElapsed(d2hStart[i], d2hStop[i])
-        );
-    }
+        deviceB.allocate(matrixElements);
+        CUDA_CHECK(cudaDeviceSynchronize());
 
-    timing.h2d = bUploadTime + maxH2D;
-    timing.kernel = maxKernel;
-    timing.d2h = maxD2H;
+        const auto bUploadStart = Clock::now();
+        CUDA_CHECK(cudaMemcpyAsync(deviceB.get(), hostB, matrixBytes,
+                                   cudaMemcpyHostToDevice, streams[0].get()));
+        CUDA_CHECK(cudaStreamSynchronize(streams[0].get()));
+        const double bUploadTime =
+            elapsedMilliseconds(bUploadStart, Clock::now());
 
-    if (usePinned) {
+        // Общая точка отсчёта для интервалов ядер.
+        CUDA_CHECK(cudaEventRecord(reference.get(), streams[0].get()));
+
+        for (int i = 0; i < streamCount; ++i) {
+            const int rows = rowCounts[i];
+            if (rows == 0) {
+                continue;
+            }
+
+            const cudaStream_t stream = streams[i].get();
+            const BASE_TYPE* hostA = usePinned
+                ? buffers[i].pinnedA.get()
+                : A.data() + offsets[i];
+            BASE_TYPE* hostC = usePinned
+                ? buffers[i].pinnedC.get()
+                : C.data() + offsets[i];
+
+            const std::size_t chunkBytes =
+                static_cast<std::size_t>(rows) * N * sizeof(BASE_TYPE);
+
+            CUDA_CHECK(cudaEventRecord(events[i].h2dStart.get(), stream));
+            CUDA_CHECK(cudaMemcpyAsync(buffers[i].deviceA.get(), hostA, chunkBytes,
+                                       cudaMemcpyHostToDevice, stream));
+            CUDA_CHECK(cudaEventRecord(events[i].h2dStop.get(), stream));
+            CUDA_CHECK(cudaEventRecord(events[i].kernelStart.get(), stream));
+
+            launchAlgorithm(algorithm, buffers[i].deviceA.get(), deviceB.get(),
+                            buffers[i].deviceC.get(), N, rows, stream, handles[i]);
+
+            CUDA_CHECK(cudaEventRecord(events[i].kernelStop.get(), stream));
+            CUDA_CHECK(cudaEventRecord(events[i].d2hStart.get(), stream));
+            CUDA_CHECK(cudaMemcpyAsync(hostC, buffers[i].deviceC.get(), chunkBytes,
+                                       cudaMemcpyDeviceToHost, stream));
+            CUDA_CHECK(cudaEventRecord(events[i].d2hStop.get(), stream));
+        }
+
+        for (int i = 0; i < streamCount; ++i) {
+            CUDA_CHECK(cudaStreamSynchronize(streams[i].get()));
+        }
+
+        double maxH2D = 0.0;
+        double maxD2H = 0.0;
+        std::vector<std::pair<double, double>> kernelIntervals;
+
         for (int i = 0; i < streamCount; ++i) {
             if (rowCounts[i] == 0) {
                 continue;
             }
+            maxH2D = std::max(maxH2D, eventElapsed(
+                events[i].h2dStart.get(), events[i].h2dStop.get()));
+            maxD2H = std::max(maxD2H, eventElapsed(
+                events[i].d2hStart.get(), events[i].d2hStop.get()));
+            kernelIntervals.emplace_back(
+                eventElapsed(reference.get(), events[i].kernelStart.get()),
+                eventElapsed(reference.get(), events[i].kernelStop.get()));
+        }
 
-            const std::size_t elements =
-                static_cast<std::size_t>(rowCounts[i]) * N;
+        timing.h2d = bUploadTime + maxH2D;
+        timing.kernel = unionLength(std::move(kernelIntervals));
+        timing.d2h = maxD2H;
 
-            const std::size_t offset =
-                static_cast<std::size_t>(rowOffsets[i]) * N;
-
-            std::copy(
-                pinned_C[i],
-                pinned_C[i] + elements,
-                C.begin() + static_cast<std::ptrdiff_t>(offset)
-            );
+        if (usePinned) {
+            for (int i = 0; i < streamCount; ++i) {
+                if (rowCounts[i] == 0) {
+                    continue;
+                }
+                const std::size_t elements =
+                    static_cast<std::size_t>(rowCounts[i]) * N;
+                std::copy(buffers[i].pinnedC.get(),
+                          buffers[i].pinnedC.get() + elements,
+                          C.begin() + static_cast<std::ptrdiff_t>(offsets[i]));
+            }
         }
     }
-
-    // Освобождение ресурсов.
-    for (int i = 0; i < streamCount; ++i) {
-        if (handles[i] != nullptr) {
-            CUBLAS_CHECK(cublasSetStream(handles[i], nullptr));
-        }
-
-        if (d_A[i] != nullptr) {
-            CUDA_CHECK(cudaFree(d_A[i]));
-        }
-        if (d_C[i] != nullptr) {
-            CUDA_CHECK(cudaFree(d_C[i]));
-        }
-
-        if (pinned_A[i] != nullptr) {
-            CUDA_CHECK(cudaFreeHost(pinned_A[i]));
-        }
-        if (pinned_C[i] != nullptr) {
-            CUDA_CHECK(cudaFreeHost(pinned_C[i]));
-        }
-
-        CUDA_CHECK(cudaEventDestroy(h2dStart[i]));
-        CUDA_CHECK(cudaEventDestroy(h2dStop[i]));
-        CUDA_CHECK(cudaEventDestroy(kernelStart[i]));
-        CUDA_CHECK(cudaEventDestroy(kernelStop[i]));
-        CUDA_CHECK(cudaEventDestroy(d2hStart[i]));
-        CUDA_CHECK(cudaEventDestroy(d2hStop[i]));
-
-        CUDA_CHECK(cudaStreamDestroy(streams[i]));
-    }
-
-    if (pinned_B != nullptr) {
-        CUDA_CHECK(cudaFreeHost(pinned_B));
-    }
-
-    CUDA_CHECK(cudaFree(d_B));
 
     timing.total = elapsedMilliseconds(totalStart, Clock::now());
     return timing;
@@ -858,9 +779,13 @@ void printGPUInfo()
     CUDA_CHECK(cudaGetDevice(&device));
     CUDA_CHECK(cudaGetDeviceProperties(&properties, device));
 
-    const char* result = properties.kernelExecTimeoutEnabled
-    ? "true"
-    : "false";
+    // Эти поля убраны из cudaDeviceProp в CUDA 13, поэтому читаются атрибутами.
+    int timeout = 0;
+    int clockKHz = 0;
+    int overlap = 0;
+    CUDA_CHECK(cudaDeviceGetAttribute(&timeout, cudaDevAttrKernelExecTimeout, device));
+    CUDA_CHECK(cudaDeviceGetAttribute(&clockKHz, cudaDevAttrClockRate, device));
+    CUDA_CHECK(cudaDeviceGetAttribute(&overlap, cudaDevAttrGpuOverlap, device));
 
     std::cout << "\n========== GPU INFORMATION ==========\n";
     std::cout << "Device: " << properties.name << '\n';
@@ -890,17 +815,17 @@ void printGPUInfo()
     std::cout << "Max grid size: "
               << properties.maxGridSize[0] << ' ' << properties.maxGridSize[1] << ' ' << properties.maxGridSize[2] <<'\n';
     std::cout << "Clock rate: "
-              << properties.clockRate << '\n'; 
+              << clockKHz << '\n'; 
     std::cout << "Total constant memory: "
               << properties.totalConstMem << '\n';          
     std::cout << "Texture alignment: "
               << properties.textureAlignment << '\n';
     std::cout << "Device overlap: "
-              << properties.deviceOverlap << '\n';
+              << overlap << '\n';
     std::cout << "Multiprocessor count: "
               << properties.multiProcessorCount << '\n';
     std::cout << "Kernel execution timeout enabled: "
-              << result << '\n';
+              << (timeout ? "true" : "false") << '\n';
     std::cout << "=====================================\n\n";
 }
 
@@ -924,8 +849,7 @@ Timing runOneCase(
     int N)
 {
     if (N <= 0) {
-        std::cerr << "Matrix size must be positive\n";
-        std::exit(EXIT_FAILURE);
+        throw std::invalid_argument("Matrix size must be positive");
     }
 
     const std::size_t expectedSize =
@@ -934,8 +858,7 @@ Timing runOneCase(
     if (A.size() != expectedSize ||
         B.size() != expectedSize ||
         C.size() != expectedSize) {
-        std::cerr << "Invalid matrix buffer size\n";
-        std::exit(EXIT_FAILURE);
+        throw std::invalid_argument("Invalid matrix buffer size");
     }
 
     switch (strategy) {
@@ -954,8 +877,7 @@ Timing runOneCase(
             );
 
         default:
-            std::cerr << "Unknown memory strategy\n";
-            std::exit(EXIT_FAILURE);
+            throw std::invalid_argument("Unknown memory strategy");
     }
 }
 
@@ -1009,130 +931,106 @@ double minimum(const std::vector<double>& values)
 void writeCSVHeader(std::ofstream& file)
 {
     file
-        << "N,"
-        << "Block,"
-        << "ThreadsPerBlock,"
-        << "Precision,"
-        << "Strategy,"
-        << "Algorithm,"
-        << "Verified,"
-        << "GPU_Name,"
-        << "CUDA_Version,"
-        << "CPU_ms,"
-        << "H2D_ms,"
-        << "Kernel_ms,"
-        << "D2H_ms,"
-        << "TotalMedian_ms,"
-        << "TotalMin_ms,"
-        << "SpeedupNaiveKernel,"
-        << "SpeedupNaiveTotal,"
-        << "SpeedupCPUKernel,"
-        << "SpeedupCPUTotal,"
-        << "EfficiencyKernel_pct,"
-        << "EfficiencyTotal_pct,"
-        << "Equivalent_GFLOPS_H2D,"
-        << "GFLOPS_Kernel,"
-        << "Equivalent_GFLOPS_D2H,"
-        << "GFLOPS_Total,"
-        << "TFLOPS_Kernel,"
-        << "TFLOPS_Total,"
-        << "PeakUtilizationKernel_pct,"
-        << "PeakUtilizationTotal_pct\n";
+        << "N,Block,ThreadsPerBlock,GridX,GridY,Precision,Strategy,Algorithm,"
+        << "Status,Verified,Error,GPU_Name,CUDA_Version,"
+        << "SM_count,FP32_cores_per_SM,FP64_cores_per_SM,GPU_clock_MHz,GPU_peak_TFLOPS,"
+        << "CPU_clock_GHz,CPU_FLOPs_per_cycle,CPU_peak_GFLOPS_1core,"
+        << "FLOP_count,CPU_ms,CPU_GFLOPS,CPU_PeakUtilization_pct,"
+        << "H2D_ms,Kernel_ms,D2H_ms,TotalMedian_ms,TotalMin_ms,"
+        << "SpeedupNaiveKernel,SpeedupNaiveTotal,SpeedupCPUKernel,SpeedupCPUTotal,"
+        << "H2D_GBps,D2H_GBps,"
+        << "GFLOPS_Kernel,GFLOPS_Total,TFLOPS_Kernel,TFLOPS_Total,"
+        << "PeakUtilizationKernel_pct,PeakUtilizationTotal_pct\n";
+
+    if (!file.flush()) {
+        throw std::runtime_error("Cannot write CSV header");
+    }
 }
 
 /**
  * @brief Записывает результаты одного эксперимента в CSV-файл.
- * @param file Открытый поток выходного CSV-файла.
- * @param result Структура с параметрами и результатами эксперимента.
+ * @throws std::runtime_error если запись не удалась (например, диск заполнен).
  */
 void writeCSVRow(
     std::ofstream& file,
-    const BenchmarkResult& result
+    const BenchmarkResult& result,
+    const GPUInfo& info
 ) {
     file << std::fixed << std::setprecision(6);
 
-    file
-        << result.N << ','
-        << result.blockSize << ','
-        << result.threadsPerBlock << ',';
+    const auto text = [&file](const std::string& value) {
+        writeCSVString(file, value);
+        file << ',';
+    };
+    const auto number = [&file](double value) {
+        writeCSVNumber(file, value);
+        file << ',';
+    };
+    // Целые значения пишутся без дробной части; 0 - пустое поле.
+    const auto integer = [&file](long long value) {
+        if (value > 0) {
+            file << value;
+        }
+        file << ',';
+    };
 
-    writeCSVString(file, result.precision);
-    file << ',';
-
-    writeCSVString(file, result.strategy);
-    file << ',';
-
-    writeCSVString(file, result.algorithm);
-    file << ',';
-
+    integer(result.N);
+    integer(result.blockSize);
+    integer(result.threadsPerBlock);
+    integer(result.gridX);
+    integer(result.gridY);
+    text(result.precision);
+    text(result.strategy);
+    text(result.algorithm);
+    text(result.status);
     file << (result.verified ? "true" : "false") << ',';
+    text(result.error);
+    text(info.name);
+    text(info.cudaVersion);
 
-    writeCSVString(file, result.gpuName);
-    file << ',';
+    integer(info.gpu.smCount);
+    integer(info.gpu.fp32PerSM);
+    integer(info.gpu.fp64PerSM);
+    number(info.gpu.clockMHz);
+    number(isDoublePrecision(result.precision)
+               ? info.gpu.peakFP64TFLOPS
+               : info.gpu.peakFP32TFLOPS);
 
-    writeCSVString(file, result.cudaVersion);
-    file << ',';
+    number(info.cpu.clockGHz);
+    integer(info.cpu.flopsPerCycle);
+    number(info.cpu.peakGFLOPS);
 
-    writeCSVNumber(file, result.cpuMs);
-    file << ',';
+    integer(static_cast<long long>(result.flopCount));
+    number(result.cpuMs);
+    number(result.cpuGflops);
+    number(result.cpuPeakUtilizationPct);
 
-    writeCSVNumber(file, result.h2dMedian);
-    file << ',';
+    number(result.h2dMedian);
+    number(result.kernelMedian);
+    number(result.d2hMedian);
+    number(result.totalMedian);
+    number(result.totalMin);
 
-    writeCSVNumber(file, result.kernelMedian);
-    file << ',';
+    number(result.speedupNaiveKernel);
+    number(result.speedupNaiveTotal);
+    number(result.speedupCPUKernel);
+    number(result.speedupCPUTotal);
 
-    writeCSVNumber(file, result.d2hMedian);
-    file << ',';
+    number(result.h2dGBps);
+    number(result.d2hGBps);
 
-    writeCSVNumber(file, result.totalMedian);
-    file << ',';
+    number(result.gflopsKernel);
+    number(result.gflopsTotal);
+    number(result.tflopsKernel);
+    number(result.tflopsTotal);
 
-    writeCSVNumber(file, result.totalMin);
-    file << ',';
-
-    writeCSVNumber(file, result.speedupNaiveKernel);
-    file << ',';
-
-    writeCSVNumber(file, result.speedupNaiveTotal);
-    file << ',';
-
-    writeCSVNumber(file, result.speedupCPUKernel);
-    file << ',';
-
-    writeCSVNumber(file, result.speedupCPUTotal);
-    file << ',';
-
-    writeCSVNumber(file, result.efficiencyKernelPct);
-    file << ',';
-
-    writeCSVNumber(file, result.efficiencyTotalPct);
-    file << ',';
-
-    writeCSVNumber(file, result.equivalentGflopsH2D);
-    file << ',';
-
-    writeCSVNumber(file, result.gflopsKernel);
-    file << ',';
-
-    writeCSVNumber(file, result.equivalentGflopsD2H);
-    file << ',';
-
-    writeCSVNumber(file, result.gflopsTotal);
-    file << ',';
-
-    writeCSVNumber(file, result.tflopsKernel);
-    file << ',';
-
-    writeCSVNumber(file, result.tflopsTotal);
-    file << ',';
-
-    writeCSVNumber(file, result.peakUtilizationKernelPct);
-    file << ',';
-
+    number(result.peakUtilizationKernelPct);
     writeCSVNumber(file, result.peakUtilizationTotalPct);
-
     file << '\n';
+
+    if (!file.flush()) {
+        throw std::runtime_error("Cannot write CSV row (disk full?)");
+    }
 }
 
 bool isSupportedBlockSize(int blockSize)
@@ -1144,8 +1042,8 @@ bool isSupportedBlockSize(int blockSize)
 void setBlockSize(int blockSize)
 {
     if (!isSupportedBlockSize(blockSize)) {
-        std::cerr << "Unsupported block size: " << blockSize << '\n';
-        std::exit(EXIT_FAILURE);
+        throw std::invalid_argument(
+            "Unsupported block size: " + std::to_string(blockSize));
     }
     g_blockSize = blockSize;
 }
@@ -1228,106 +1126,20 @@ GPUInfo getGPUInfo() {
     GPUInfo info;
 
     int device = 0;
-
-    cudaError_t error = cudaGetDevice(&device);
-
-    if (error != cudaSuccess) {
-        std::cerr
-            << "Warning: cudaGetDevice failed: "
-            << cudaGetErrorString(error)
-            << '\n';
-
-        return info;
-    }
+    CUDA_CHECK(cudaGetDevice(&device));
 
     cudaDeviceProp properties{};
-
-    error = cudaGetDeviceProperties(&properties, device);
-
-    if (error != cudaSuccess) {
-        std::cerr
-            << "Warning: cudaGetDeviceProperties failed: "
-            << cudaGetErrorString(error)
-            << '\n';
-
-        return info;
-    }
-
+    CUDA_CHECK(cudaGetDeviceProperties(&properties, device));
     info.name = properties.name;
 
     int runtimeVersion = 0;
+    CUDA_CHECK(cudaRuntimeGetVersion(&runtimeVersion));
+    info.cudaVersion = std::to_string(runtimeVersion / 1000) + "." +
+                       std::to_string((runtimeVersion % 1000) / 10);
 
-    error = cudaRuntimeGetVersion(&runtimeVersion);
-
-    if (error == cudaSuccess) {
-        const int major = runtimeVersion / 1000;
-        const int minor = (runtimeVersion % 1000) / 10;
-
-        std::ostringstream version;
-
-        version << major << "." << minor;
-
-        info.cudaVersion = version.str();
-    }
-
-    // Пиковая производительность намеренно не вычисляется здесь.
-    // Для неё нужны достоверные архитектурные характеристики GPU.
-    info.peakFP32TFLOPS = 0.0;
-    info.peakFP64TFLOPS = 0.0;
-
+    info.gpu = detectGpuPeak(device);
+    info.cpu = detectCpuPeak();
     return info;
-}
-
-
-/**
- * @brief Проверяет, является ли время допустимым для расчётов.
- */
-bool isValidTime(double value)
-{
-    return std::isfinite(value) && value > 0.0;
-}
-
-/**
- * @brief Вычисляет GFLOPS для операции умножения N x N.
- *
- * Число операций принято равным 2 * N^3.
- */
-double calculateGflops(int N, double timeMs)
-{
-    if (N <= 0 || !isValidTime(timeMs)) {
-        return 0.0;
-    }
-
-    const double n = static_cast<double>(N);
-    const double operations = 2.0 * n * n * n;
-
-    return operations / (timeMs * 1.0e6);
-}
-
-/**
- * @brief Вычисляет TFLOPS для операции умножения N x N.
- */
-double calculateTflops(int N, double timeMs)
-{
-    if (N <= 0 || !isValidTime(timeMs)) {
-        return 0.0;
-    }
-
-    const double n = static_cast<double>(N);
-    const double operations = 2.0 * n * n * n;
-
-    return operations / (timeMs * 1.0e9);
-}
-
-/**
- * @brief Проверяет, относится ли точность к FP64.
- */
-bool isDoublePrecision(const std::string& precision)
-{
-    return precision == "double" ||
-           precision == "Double" ||
-           precision == "f64" ||
-           precision == "FP64";
 }
 
 /**
@@ -1340,6 +1152,9 @@ void writeCSVString(std::ofstream& file, const std::string& value)
     for (char ch : value) {
         if (ch == '"') {
             file << "\"\"";
+        }
+        else if (ch == '\n' || ch == '\r') {
+            file << ' ';
         }
         else {
             file << ch;
@@ -1362,168 +1177,102 @@ void writeCSVNumber(std::ofstream& file, double value)
     }
 }
 
-
 /**
  * @brief Рассчитывает производные метрики всех алгоритмов.
  *
- * Сравнение выполняется только внутри одинаковой конфигурации:
- * N, Block, Precision и Strategy.
- *
- * Для SpeedupNaive используется соответствующая строка Naive.
- * Недостоверные результаты не участвуют в сравнении.
- *
- * @param results Результаты всех алгоритмов одной конфигурации.
- * @param gpuInfo Характеристики GPU.
+ * GFLOPS = 2 * N^3 / время. Доля пика = достигнутая производительность /
+ * теоретический пик (см. peak.hpp). Сравнение с Naive выполняется внутри
+ * одинаковой конфигурации N, Block, Precision и Strategy.
  */
 void calculateBenchmarkMetrics(
     std::vector<BenchmarkResult>& results,
     const GPUInfo& gpuInfo
 ) {
-    // Сначала заполняем общие характеристики
-    // и сбрасываем производные метрики.
     for (auto& result : results) {
-        result.threadsPerBlock =
-            result.blockSize * result.blockSize;
+        const double n = static_cast<double>(result.N);
+        result.flopCount = 2.0 * n * n * n;
+        result.threadsPerBlock = result.blockSize * result.blockSize;
 
-        result.gpuName = gpuInfo.name;
-        result.cudaVersion = gpuInfo.cudaVersion;
+        // GFLOPS = FLOP / (мс * 1e6).
+        const auto gflops = [&result](double timeMs) {
+            return isValidTime(timeMs) ? result.flopCount / (timeMs * 1.0e6) : 0.0;
+        };
+        const auto percent = [](double value, double peak) {
+            return isValidTime(peak) ? value / peak * 100.0 : 0.0;
+        };
+        const auto ratio = [](double base, double value) {
+            return isValidTime(base) && isValidTime(value) ? base / value : 0.0;
+        };
+
+        // Метрики CPU не зависят от проверки результата GPU.
+        result.cpuGflops = gflops(result.cpuMs);
+        result.cpuPeakUtilizationPct =
+            percent(result.cpuGflops, gpuInfo.cpu.peakGFLOPS);
 
         result.speedupNaiveKernel = 0.0;
         result.speedupNaiveTotal = 0.0;
-
         result.speedupCPUKernel = 0.0;
         result.speedupCPUTotal = 0.0;
-
-        result.efficiencyKernelPct = 0.0;
-        result.efficiencyTotalPct = 0.0;
-
-        result.equivalentGflopsH2D = 0.0;
+        result.h2dGBps = 0.0;
+        result.d2hGBps = 0.0;
         result.gflopsKernel = 0.0;
-        result.equivalentGflopsD2H = 0.0;
         result.gflopsTotal = 0.0;
-
         result.tflopsKernel = 0.0;
         result.tflopsTotal = 0.0;
-
         result.peakUtilizationKernelPct = 0.0;
         result.peakUtilizationTotalPct = 0.0;
 
-        // Недостоверные результаты сохраняем,
-        // но не используем для сравнительных метрик.
+        // Недостоверные результаты сохраняются без производных метрик.
         if (!result.verified) {
             continue;
         }
 
-        // Производительность по стадиям.
-        result.equivalentGflopsH2D =
-            calculateGflops(result.N, result.h2dMedian);
+        result.gflopsKernel = gflops(result.kernelMedian);
+        result.gflopsTotal = gflops(result.totalMedian);
+        result.tflopsKernel = result.gflopsKernel / 1000.0;
+        result.tflopsTotal = result.gflopsTotal / 1000.0;
 
-        result.gflopsKernel =
-            calculateGflops(result.N, result.kernelMedian);
+        const double peakTflops = isDoublePrecision(result.precision)
+            ? gpuInfo.gpu.peakFP64TFLOPS
+            : gpuInfo.gpu.peakFP32TFLOPS;
+        result.peakUtilizationKernelPct = percent(result.tflopsKernel, peakTflops);
+        result.peakUtilizationTotalPct = percent(result.tflopsTotal, peakTflops);
 
-        result.equivalentGflopsD2H =
-            calculateGflops(result.N, result.d2hMedian);
+        result.speedupCPUKernel = ratio(result.cpuMs, result.kernelMedian);
+        result.speedupCPUTotal = ratio(result.cpuMs, result.totalMedian);
 
-        result.gflopsTotal =
-            calculateGflops(result.N, result.totalMedian);
-
-        result.tflopsKernel =
-            calculateTflops(result.N, result.kernelMedian);
-
-        result.tflopsTotal =
-            calculateTflops(result.N, result.totalMedian);
-
-        // Speedup относительно CPU.
-        if (isValidTime(result.cpuMs)) {
-            if (isValidTime(result.kernelMedian)) {
-                result.speedupCPUKernel =
-                    result.cpuMs / result.kernelMedian;
+        // Пропускная способность имеет смысл только для явных копирований
+        // целых матриц: H2D передаёт A и B, D2H - матрицу C.
+        if (result.strategy == "Pageable" || result.strategy == "Pinned") {
+            const double matrixBytes = n * n * sizeof(BASE_TYPE);
+            if (isValidTime(result.h2dMedian)) {
+                result.h2dGBps = 2.0 * matrixBytes / (result.h2dMedian * 1.0e6);
             }
-
-            if (isValidTime(result.totalMedian)) {
-                result.speedupCPUTotal =
-                    result.cpuMs / result.totalMedian;
-            }
-        }
-
-        // Паспортный пик зависит от точности вычислений.
-        const double peakTflops =
-            isDoublePrecision(result.precision)
-                ? gpuInfo.peakFP64TFLOPS
-                : gpuInfo.peakFP32TFLOPS;
-
-        if (isValidTime(peakTflops)) {
-            if (isValidTime(result.tflopsKernel)) {
-                result.peakUtilizationKernelPct =
-                    result.tflopsKernel / peakTflops * 100.0;
-            }
-
-            if (isValidTime(result.tflopsTotal)) {
-                result.peakUtilizationTotalPct =
-                    result.tflopsTotal / peakTflops * 100.0;
+            if (isValidTime(result.d2hMedian)) {
+                result.d2hGBps = matrixBytes / (result.d2hMedian * 1.0e6);
             }
         }
     }
 
-    // Для каждого алгоритма находим соответствующий Naive.
     for (auto& result : results) {
         if (!result.verified) {
             continue;
         }
 
-        const BenchmarkResult* naive = nullptr;
-
-        for (const auto& candidate : results) {
-            const bool sameConfiguration =
-                candidate.N == result.N &&
-                candidate.blockSize == result.blockSize &&
-                candidate.precision == result.precision &&
-                candidate.strategy == result.strategy;
-
-            if (sameConfiguration &&
-                candidate.algorithm == "Naive" &&
-                candidate.verified) {
-                naive = &candidate;
-                break;
+        for (const auto& naive : results) {
+            if (naive.algorithm != "Naive" || !naive.verified ||
+                naive.N != result.N || naive.blockSize != result.blockSize ||
+                naive.precision != result.precision ||
+                naive.strategy != result.strategy) {
+                continue;
             }
-        }
-
-        // Без корректного Naive нельзя рассчитать
-        // относительное ускорение алгоритма.
-        if (naive == nullptr) {
-            continue;
-        }
-
-        // Speedup относительно Naive по времени Kernel.
-        if (isValidTime(naive->kernelMedian) &&
-            isValidTime(result.kernelMedian)) {
-
-            result.speedupNaiveKernel =
-                naive->kernelMedian / result.kernelMedian;
-        }
-
-        // Speedup относительно Naive по полному времени.
-        if (isValidTime(naive->totalMedian) &&
-            isValidTime(result.totalMedian)) {
-
-            result.speedupNaiveTotal =
-                naive->totalMedian / result.totalMedian;
-        }
-
-        // Относительная эффективность по числу потоков.
-        const double threads =
-            static_cast<double>(result.threadsPerBlock);
-
-        if (threads > 0.0) {
-            if (result.speedupNaiveKernel > 0.0) {
-                result.efficiencyKernelPct =
-                    result.speedupNaiveKernel / threads * 100.0;
+            if (isValidTime(naive.kernelMedian) && isValidTime(result.kernelMedian)) {
+                result.speedupNaiveKernel = naive.kernelMedian / result.kernelMedian;
             }
-
-            if (result.speedupNaiveTotal > 0.0) {
-                result.efficiencyTotalPct =
-                    result.speedupNaiveTotal / threads * 100.0;
+            if (isValidTime(naive.totalMedian) && isValidTime(result.totalMedian)) {
+                result.speedupNaiveTotal = naive.totalMedian / result.totalMedian;
             }
+            break;
         }
     }
 }

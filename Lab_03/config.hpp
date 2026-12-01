@@ -85,3 +85,4 @@ inline constexpr int MATRIX_SIZES[] = {
  */
 inline constexpr std::size_t NUM_MATRIX_SIZES =
     sizeof(MATRIX_SIZES) / sizeof(MATRIX_SIZES[0]);
+

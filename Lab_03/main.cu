@@ -9,20 +9,24 @@
  *
  * @author F.A.S.T. DEVELOPMENT aka Ямщиков Владимир, группа 26162.
  * @date 15.11.2026.
- * @version 2.1.
+ * @version 3.0.
  */
 
 #include "config.hpp"
 #include "matrix_kernels.hpp"
 #include "benchmark.hpp"
+#include "cuda_utils.hpp"
 
 #include <algorithm>
 #include <charconv>
 #include <cstdlib>
+#include <exception>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <iterator>
+#include <new>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -37,6 +41,16 @@ namespace {
 
 /** Максимальный размер матрицы в режиме одиночного запуска. */
 constexpr int MAX_SINGLE_MATRIX_SIZE = 16384;
+
+/**
+ * Максимальный N для замера CPU по умолчанию: наивный однопоточный алгоритм
+ * на N = 8192 с повторами занимает часы. Переопределяется LAB_CPU_MAX_N.
+ */
+constexpr int DEFAULT_CPU_BASELINE_MAX_N = 2048;
+
+/** Коды завершения. */
+constexpr int EXIT_FATAL = 1;    ///< Продолжать невозможно.
+constexpr int EXIT_PARTIAL = 2;  ///< Прогон завершён, часть случаев с ошибкой.
 
 /** Название точности для CSV. */
 constexpr const char* kPrecisionName =
@@ -87,6 +101,8 @@ void printUsage(const char* executable) {
     << " Single run for matrix size N.\n\n"
     << " " << executable << " all [BLOCK_SIZE]\n"
     << " Full benchmark over MATRIX_SIZES.\n\n"
+    << " " << executable << " --list-sizes\n"
+    << " Print MATRIX_SIZES (used by benchmark scripts).\n\n"
     << " " << executable << " --help\n"
     << " Show this help message.\n\n"
     << "Constraints:\n"
@@ -94,7 +110,13 @@ void printUsage(const char* executable) {
     << " BLOCK_SIZE in {2, 4, 8, 16, 32}, default " << TILE_SIZE << ".\n\n"
     << "Examples:\n"
     << " " << executable << " 2048 16\n"
-    << " " << executable << " all 32\n";
+    << " " << executable << " all 32\n\n"
+    << "Environment:\n"
+    << " LAB_CPU_MAX_N           largest N for CPU baseline (default "
+    << DEFAULT_CPU_BASELINE_MAX_N << ", 0 = skip)\n"
+    << " LAB_CPU_CLOCK_GHZ, LAB_CPU_FLOPS_PER_CYCLE\n"
+    << " LAB_GPU_CLOCK_MHZ, LAB_GPU_FP32_PER_SM, LAB_GPU_FP64_PER_SM\n\n"
+    << "Exit codes: 0 - OK, 1 - fatal error, 2 - some cases failed.\n";
 }
 
 /**
@@ -171,6 +193,101 @@ bool parseArguments(
     return true;
 }
 
+/** @brief Предел N для CPU-замера с учётом LAB_CPU_MAX_N. */
+int cpuBaselineMaxN() {
+    const char* text = std::getenv("LAB_CPU_MAX_N");
+    if (text == nullptr || *text == '\0') {
+        return DEFAULT_CPU_BASELINE_MAX_N;
+    }
+    if (std::string_view(text) == "0") {
+        return 0;
+    }
+    int value = 0;
+    if (!parsePositiveInt(text, value)) {
+        throw std::invalid_argument(
+            std::string("LAB_CPU_MAX_N must be a non-negative integer, got ") + text);
+    }
+    return value;
+}
+
+/** @brief Печатает значение метрики или N/A. */
+void printMetric(const char* label, double value, const char* unit) {
+    std::cout << label;
+    if (value > 0.0) {
+        std::cout << value << unit;
+    } else {
+        std::cout << "N/A";
+    }
+}
+
+/**
+ * @brief Выполняет прогрев и измерения одного случая.
+ *
+ * Ошибка не прерывает программу, а записывается в result.status.
+ *
+ * @return false, если после ошибки GPU-контекст непригоден для работы.
+ */
+bool measureCase(
+    Algorithm algorithm,
+    MemoryStrategy strategy,
+    const std::vector<BASE_TYPE>& A,
+    const std::vector<BASE_TYPE>& B,
+    std::vector<BASE_TYPE>& C,
+    const std::vector<BASE_TYPE>& reference,
+    int N,
+    BenchmarkResult& result
+) {
+    try {
+        std::vector<double> h2d, kernel, d2h, total;
+
+        // Прогревочные запуски не включаются в статистику.
+        for (int repeat = 0; repeat < NUM_WARMUP + NUM_REPEATS; ++repeat) {
+            std::fill(C.begin(), C.end(), BASE_TYPE{0});
+
+            const Timing current =
+                runOneCase(algorithm, strategy, A, B, C, N);
+
+            if (repeat < NUM_WARMUP) {
+                continue;
+            }
+            h2d.push_back(current.h2d);
+            kernel.push_back(current.kernel);
+            d2h.push_back(current.d2h);
+            total.push_back(current.total);
+        }
+
+        result.h2dMedian = median(h2d);
+        result.kernelMedian = median(kernel);
+        result.d2hMedian = median(d2h);
+        result.totalMedian = median(total);
+        result.totalMin = minimum(total);
+
+        // Проверка результата после последнего измерительного запуска.
+        result.verified = reference.empty()
+            ? verifySampled(C, A, B, N)
+            : verifyResult(C, reference, N);
+        result.status = result.verified ? "OK" : "VERIFY_FAILED";
+        return true;
+    }
+    catch (const CudaError& error) {
+        result.status = error.outOfMemory() ? "OUT_OF_MEMORY" : "ERROR";
+        result.error = error.what();
+    }
+    catch (const std::bad_alloc&) {
+        result.status = "OUT_OF_MEMORY";
+        result.error = "Host memory allocation failed";
+    }
+    catch (const std::exception& error) {
+        result.status = "ERROR";
+        result.error = error.what();
+    }
+
+    // Сбрасываем "липкую" ошибку и проверяем, жив ли контекст. После
+    // таймаута ядра (TDR) или обращения по неверному адресу он не восстановим.
+    cudaGetLastError();
+    return cudaDeviceSynchronize() == cudaSuccess;
+}
+
 } // namespace
 
 /**
@@ -193,13 +310,20 @@ bool parseArguments(
  * Для N > 1024 полный CPU-эталон не вычисляется: используется verifySampled
  * (выборочные элементы и полные строки на границах чанков стримов).
  *
- * @return EXIT_SUCCESS при успешном завершении;
- *         EXIT_FAILURE при ошибке аргументов или CSV-файла.
+ * @return 0 при успешном завершении; 1 при фатальной ошибке;
+ *         2, если часть случаев не выполнена или не прошла проверку.
  */
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
 #ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);
 #endif
+
+    if (argc == 2 && std::string_view(argv[1]) == "--list-sizes") {
+        for (int size : MATRIX_SIZES) {
+            std::cout << size << '\n';
+        }
+        return EXIT_SUCCESS;
+    }
 
     std::vector<int> matrixSizes;
     bool singleRun = false;
@@ -210,24 +334,44 @@ int main(int argc, char** argv) {
                 (std::string_view(argv[1]) == "--help" ||
                  std::string_view(argv[1]) == "-h"))
             ? EXIT_SUCCESS
-            : EXIT_FAILURE;
+            : EXIT_FATAL;
     }
     setBlockSize(blockSize);
+    const int cpuMaxN = cpuBaselineMaxN();
     std::srand(42);
 
     std::cout << std::fixed << std::setprecision(6);
+    std::cout << (singleRun ? "\n[SINGLE-RUN MODE]\n"
+                            : "\n[FULL BENCHMARK MODE]\n");
 
-    if (singleRun) {
-        std::cout << "\n[SINGLE-RUN MODE]\n";
-    } else {
-        std::cout << "\n[FULL BENCHMARK MODE]\n";
+    int deviceCount = 0;
+    CUDA_CHECK(cudaGetDeviceCount(&deviceCount));
+    if (deviceCount == 0) {
+        std::cerr << "Fatal: no CUDA devices found\n";
+        return EXIT_FATAL;
     }
 
     printGPUInfo();
     const GPUInfo gpuInfo = getGPUInfo();
+    const bool isFloat = std::is_same_v<BASE_TYPE, float>;
+    const double gpuPeak = isFloat ? gpuInfo.gpu.peakFP32TFLOPS
+                                   : gpuInfo.gpu.peakFP64TFLOPS;
 
-    std::cout << "Block size: " << blockSize << " x " << blockSize << '\n';
-    std::cout << "Using block size: " << getBlockSize() << '\n';
+    std::cout << "========== THEORETICAL PEAK (" << kPrecisionName << ") ==========\n"
+              << "CUDA devices visible: " << deviceCount << " (used: 1)\n"
+              << "GPU: 2 x " << gpuInfo.gpu.clockMHz << " MHz x "
+              << gpuInfo.gpu.smCount << " SM x "
+              << (isFloat ? gpuInfo.gpu.fp32PerSM : gpuInfo.gpu.fp64PerSM)
+              << " cores/SM";
+    printMetric(" = ", gpuPeak, " TFLOPS\n");
+    if (!(gpuPeak > 0.0)) {
+        std::cout << " (unknown architecture: set LAB_GPU_FP32_PER_SM / "
+                     "LAB_GPU_FP64_PER_SM)\n";
+    }
+    std::cout << "CPU (1 core): " << gpuInfo.cpu.clockGHz << " GHz x "
+              << gpuInfo.cpu.flopsPerCycle << " FLOP/cycle";
+    printMetric(" = ", gpuInfo.cpu.peakGFLOPS, " GFLOPS\n");
+    std::cout << "\n\nBlock size: " << getBlockSize() << " x " << getBlockSize() << '\n';
 
     // Алгоритмы умножения матриц, участвующие в сравнении.
     const std::vector<Algorithm> algorithms = {
@@ -267,7 +411,7 @@ int main(int argc, char** argv) {
     // Раздельные файлы для полного и одиночного режимов.
     const std::string csvFileName =
         std::string(singleRun ? "cuda_lab3_single" : "cuda_lab3") +
-        (std::is_same_v<BASE_TYPE, float> ? "_f32" : "_f64") +
+        (isFloat ? "_f32" : "_f64") +
         "_b" + std::to_string(getBlockSize()) +
         (singleRun ? "_N" + std::to_string(matrixSizes.front()) : "") +
         ".csv";
@@ -275,254 +419,161 @@ int main(int argc, char** argv) {
     std::ofstream csv(csvFileName, std::ios::out | std::ios::trunc);
 
     if (!csv.is_open()) {
-        std::cerr << "Cannot open CSV file: "
-                  << csvFileName << '\n';
-        return EXIT_FAILURE;
+        std::cerr << "Cannot open CSV file: " << csvFileName << '\n';
+        return EXIT_FATAL;
     }
 
     writeCSVHeader(csv);
 
-    const auto printMetric = [](double value) {
-        if (value > 0.0) {
-            std::cout << value;
-        } else {
-            std::cout << "N/A";
-        }
-    };
+    int failedCases = 0;
 
     for (int N : matrixSizes) {
         std::cout << "\n====================================\n";
         std::cout << "MATRIX SIZE: " << N << " x " << N << '\n';
         std::cout << "====================================\n";
 
-        const std::size_t matrixElements =
-            static_cast<std::size_t>(N) * static_cast<std::size_t>(N);
+        // Ошибка подготовки одного размера не отменяет остальные.
+        std::vector<BASE_TYPE> A, B, C, C_reference;
+        double cpuBaselineMs = 0.0;
 
-        std::vector<BASE_TYPE> A(matrixElements);
-        std::vector<BASE_TYPE> B(matrixElements);
-        std::vector<BASE_TYPE> C(matrixElements);
-        std::vector<BASE_TYPE> C_reference;
+        try {
+            const std::size_t matrixElements =
+                static_cast<std::size_t>(N) * static_cast<std::size_t>(N);
+            A.resize(matrixElements);
+            B.resize(matrixElements);
+            C.resize(matrixElements);
 
-        initMatrix(A, N);
-        initMatrix(B, N);
+            initMatrix(A, N);
+            initMatrix(B, N);
 
-        // CPU-эталон вычисляется только для небольших матриц.
-        const bool useCPUReference = (N <= 1024);
+            // Полный CPU-эталон вычисляется только для небольших матриц.
+            if (N <= 1024) {
+                std::cout << "Computing CPU reference...\n";
+                computeCPU(A, B, C_reference, N);
+            } else {
+                std::cout
+                    << "CPU full reference skipped (N > 1024).\n"
+                    << "Independent sampled CPU verification will be used.\n";
+            }
 
-        if (useCPUReference) {
-            std::cout << "Computing CPU reference...\n";
-            computeCPU(A, B, C_reference, N);
-        } else {
-            std::cout
-                << "CPU full reference skipped (N > 1024).\n"
-                << "Independent sampled CPU verification will be used.\n";
+            if (N <= cpuMaxN) {
+                std::cout << "\nBenchmarking CPU baseline...\n";
+                std::vector<BASE_TYPE> C_cpu;
+                cpuBaselineMs = benchmarkCPU(A, B, C_cpu, N);
+                std::cout << "CPU baseline: " << cpuBaselineMs << " ms\n";
+            } else {
+                std::cout << "CPU baseline skipped (N > " << cpuMaxN
+                          << ", see LAB_CPU_MAX_N).\n";
+            }
         }
-
-        std::vector<BASE_TYPE> C_cpu;
-
-        std::cout << "\nBenchmarking CPU baseline...\n";
-
-        const double cpuBaselineMs =
-            benchmarkCPU(A, B, C_cpu, N);
-
-        std::cout << "CPU baseline: "
-                  << cpuBaselineMs << " ms\n";
+        catch (const std::bad_alloc&) {
+            std::cerr << "Error: not enough host memory for N = " << N
+                      << ", size skipped\n";
+            ++failedCases;
+            continue;
+        }
 
         for (MemoryStrategy strategy : strategies) {
             std::cout << "\nMemory strategy: "
-                      << strategyName(strategy)
-                      << '\n';
+                      << strategyName(strategy) << '\n';
 
             std::vector<BenchmarkResult> strategyResults;
-            strategyResults.reserve(algorithms.size());
+            bool contextAlive = true;
 
             for (Algorithm algorithm : algorithms) {
-                std::cout << "  Algorithm: "
-                          << algorithmName(algorithm)
-                          << " ... "
-                          << std::flush;
-
-                std::vector<double> h2dTimes;
-                std::vector<double> kernelTimes;
-                std::vector<double> d2hTimes;
-                std::vector<double> totalTimes;
-
-                h2dTimes.reserve(NUM_REPEATS);
-                kernelTimes.reserve(NUM_REPEATS);
-                d2hTimes.reserve(NUM_REPEATS);
-                totalTimes.reserve(NUM_REPEATS);
-
-                // Прогревочные запуски не включаются в статистику.
-                for (int repeat = 0;
-                     repeat < NUM_WARMUP + NUM_REPEATS;
-                     ++repeat) {
-
-                    std::fill(
-                        C.begin(),
-                        C.end(),
-                        BASE_TYPE{0}
-                    );
-
-                    const Timing current = runOneCase(
-                        algorithm,
-                        strategy,
-                        A,
-                        B,
-                        C,
-                        N
-                    );
-
-                    if (repeat < NUM_WARMUP) {
-                        continue;
-                    }
-
-                    h2dTimes.push_back(current.h2d);
-                    kernelTimes.push_back(current.kernel);
-                    d2hTimes.push_back(current.d2h);
-                    totalTimes.push_back(current.total);
-                }
-
-                bool verified = false;
-                // Проверка результата после последнего измерительного запуска.
-                if (useCPUReference) {
-                    verified = verifyResult(
-                        C,
-                        C_reference,
-                        N
-                    );
-                } else {
-                    verified = verifySampled(
-                        C,
-                        A,
-                        B,
-                        N
-                    );
-                }
+                std::cout << "  Algorithm: " << algorithmName(algorithm)
+                          << " ... " << std::flush;
 
                 BenchmarkResult result;
-
                 result.N = N;
                 result.blockSize = getBlockSize();
                 result.precision = kPrecisionName;
                 result.strategy = strategyName(strategy);
                 result.algorithm = algorithmName(algorithm);
-
-                result.verified = verified;
                 result.cpuMs = cpuBaselineMs;
 
-                result.h2dMedian = median(h2dTimes);
-                result.kernelMedian = median(kernelTimes);
-                result.d2hMedian = median(d2hTimes);
-                result.totalMedian = median(totalTimes);
+                // Решётка блоков; cuBLAS выбирает конфигурацию сам.
+                if (algorithm != Algorithm::cuBLAS) {
+                    const bool streaming =
+                        strategy == MemoryStrategy::PageableStreams ||
+                        strategy == MemoryStrategy::PinnedStreams;
+                    const int parts = streaming ? std::min(NUM_STREAMS, N) : 1;
+                    const int rows = (N + parts - 1) / parts;
+                    result.gridX = (N + blockSize - 1) / blockSize;
+                    result.gridY = (rows + blockSize - 1) / blockSize;
+                }
 
-                result.totalMin = minimum(totalTimes);
+                contextAlive = measureCase(
+                    algorithm, strategy, A, B, C, C_reference, N, result);
+
+                if (result.status == "OK" || result.status == "VERIFY_FAILED") {
+                    std::cout
+                        << (result.verified ? "OK" : "FAILED")
+                        << " | H2D: " << result.h2dMedian
+                        << " ms | Kernel: " << result.kernelMedian
+                        << " ms | D2H: " << result.d2hMedian
+                        << " ms | Total: " << result.totalMedian
+                        << " ms\n";
+                } else {
+                    std::cout << result.status << '\n';
+                    std::cerr << "    " << result.error << '\n';
+                }
+                if (result.status != "OK") {
+                    ++failedCases;
+                }
+
                 strategyResults.push_back(result);
-
-                std::cout
-                    << (verified ? "OK" : "FAILED")
-                    << " | H2D: " << result.h2dMedian
-                    << " ms | Kernel: " << result.kernelMedian
-                    << " ms | D2H: " << result.d2hMedian
-                    << " ms | Total: " << result.totalMedian
-                    << " ms\n";
+                if (!contextAlive) {
+                    break;
+                }
             }
-            // -----------------------------------------------------
-            // 4. Расчёт производных метрик.
-            // -----------------------------------------------------
 
-            calculateBenchmarkMetrics(
-                strategyResults,
-                gpuInfo
-            );
-
-            // -----------------------------------------------------
-            // 5. Запись CSV и расширенный вывод.
-            // -----------------------------------------------------
+            calculateBenchmarkMetrics(strategyResults, gpuInfo);
 
             for (const BenchmarkResult& result : strategyResults) {
-                writeCSVRow(csv, result);
-                csv.flush();
+                writeCSVRow(csv, result, gpuInfo);
 
-                std::cout
-                    << "\n  [" << result.algorithm << "] "
-                    << (result.verified ? "VERIFIED" : "NOT VERIFIED")
-                    << '\n';
+                std::cout << "\n  [" << result.algorithm << "] "
+                          << result.status << '\n';
+                printMetric("    Kernel: ", result.gflopsKernel, " GFLOPS");
+                printMetric(" | of GPU peak: ", result.peakUtilizationKernelPct, "%");
+                printMetric("\n    Total: ", result.gflopsTotal, " GFLOPS");
+                printMetric(" | of GPU peak: ", result.peakUtilizationTotalPct, "%");
+                printMetric("\n    CPU: ", result.cpuGflops, " GFLOPS");
+                printMetric(" | of 1-core peak: ", result.cpuPeakUtilizationPct, "%");
+                printMetric("\n    CPU speedup (Kernel): ", result.speedupCPUKernel, "x");
+                printMetric(" | (Total): ", result.speedupCPUTotal, "x");
+                printMetric("\n    Naive speedup (Kernel): ", result.speedupNaiveKernel, "x");
+                printMetric(" | (Total): ", result.speedupNaiveTotal, "x");
+                std::cout << '\n';
+            }
 
-                std::cout
-                    << "    H2D: "
-                    << result.h2dMedian << " ms"
-                    << " | Equivalent: "
-                    << result.equivalentGflopsH2D
-                    << " GFLOPS\n";
-
-                std::cout
-                    << "    Kernel: "
-                    << result.kernelMedian << " ms"
-                    << " | GFLOPS: "
-                    << result.gflopsKernel
-                    << " | TFLOPS: "
-                    << result.tflopsKernel
-                    << '\n';
-
-                std::cout
-                    << "    D2H: "
-                    << result.d2hMedian << " ms"
-                    << " | Equivalent: "
-                    << result.equivalentGflopsD2H
-                    << " GFLOPS\n";
-
-                std::cout
-                    << "    Total: "
-                    << result.totalMedian << " ms"
-                    << " | Min: "
-                    << result.totalMin << " ms"
-                    << " | GFLOPS: "
-                    << result.gflopsTotal
-                    << " | TFLOPS: "
-                    << result.tflopsTotal
-                    << '\n';
-
-                std::cout
-                    << "    CPU baseline: "
-                    << result.cpuMs << " ms\n";
-
-                std::cout << "    CPU speedup (Kernel): ";
-                printMetric(result.speedupCPUKernel);
-                std::cout << "x | CPU speedup (Total): ";
-                printMetric(result.speedupCPUTotal);
-                std::cout << "x\n";
-
-                std::cout << "    Naive speedup (Kernel): ";
-                printMetric(result.speedupNaiveKernel);
-                std::cout << "x | Naive speedup (Total): ";
-                printMetric(result.speedupNaiveTotal);
-                std::cout << "x\n";
-
-                std::cout << "    Relative efficiency (Kernel): ";
-                printMetric(result.efficiencyKernelPct);
-                std::cout << "% | Relative efficiency (Total): ";
-                printMetric(result.efficiencyTotalPct);
-                std::cout << "%\n";
-
-                if (result.peakUtilizationKernelPct > 0.0 ||
-                    result.peakUtilizationTotalPct > 0.0) {
-
-                    std::cout << "    Peak utilization (Kernel): ";
-                    printMetric(result.peakUtilizationKernelPct);
-                    std::cout << "% | Peak utilization (Total): ";
-                    printMetric(result.peakUtilizationTotalPct);
-                    std::cout << "%\n";
-                }
+            if (!contextAlive) {
+                std::cerr << "Fatal: GPU context is no longer usable. "
+                             "Partial results saved to " << csvFileName << '\n';
+                return EXIT_FATAL;
             }
         }
     }
 
     csv.close();
+    if (csv.fail()) {
+        std::cerr << "Error: cannot finalize " << csvFileName << '\n';
+        return EXIT_FATAL;
+    }
 
     std::cout << "\n====================================\n";
     std::cout << "BENCHMARK FINISHED\n";
     std::cout << "Results saved to " << csvFileName << '\n';
+    if (failedCases > 0) {
+        std::cout << "Failed cases: " << failedCases
+                  << " (see Status column)\n";
+    }
     std::cout << "====================================\n";
 
-    return EXIT_SUCCESS;
+    return failedCases == 0 ? EXIT_SUCCESS : EXIT_PARTIAL;
+}
+catch (const std::exception& error) {
+    std::cerr << "Fatal: " << error.what() << '\n';
+    return EXIT_FATAL;
 }
