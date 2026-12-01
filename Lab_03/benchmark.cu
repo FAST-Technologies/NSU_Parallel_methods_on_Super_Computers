@@ -937,7 +937,9 @@ void writeCSVHeader(std::ofstream& file)
         << "CPU_clock_GHz,CPU_FLOPs_per_cycle,CPU_peak_GFLOPS_1core,"
         << "FLOP_count,CPU_ms,CPU_GFLOPS,CPU_PeakUtilization_pct,"
         << "H2D_ms,Kernel_ms,D2H_ms,TotalMedian_ms,TotalMin_ms,"
-        << "SpeedupNaiveKernel,SpeedupNaiveTotal,SpeedupCPUKernel,SpeedupCPUTotal,"
+        << "SpeedupNaiveKernel,SpeedupNaiveTotal,"
+        << "SpeedupPageableKernel,SpeedupPageableTotal,"
+        << "SpeedupCPUKernel,SpeedupCPUTotal,"
         << "H2D_GBps,D2H_GBps,"
         << "GFLOPS_Kernel,GFLOPS_Total,TFLOPS_Kernel,TFLOPS_Total,"
         << "PeakUtilizationKernel_pct,PeakUtilizationTotal_pct\n";
@@ -1013,6 +1015,8 @@ void writeCSVRow(
 
     number(result.speedupNaiveKernel);
     number(result.speedupNaiveTotal);
+    number(result.speedupPageableKernel);
+    number(result.speedupPageableTotal);
     number(result.speedupCPUKernel);
     number(result.speedupCPUTotal);
 
@@ -1211,6 +1215,8 @@ void calculateBenchmarkMetrics(
 
         result.speedupNaiveKernel = 0.0;
         result.speedupNaiveTotal = 0.0;
+        result.speedupPageableKernel = 0.0;
+        result.speedupPageableTotal = 0.0;
         result.speedupCPUKernel = 0.0;
         result.speedupCPUTotal = 0.0;
         result.h2dGBps = 0.0;
@@ -1275,6 +1281,35 @@ void calculateBenchmarkMetrics(
             break;
         }
     }
+
+    // Сравнение стратегий памяти с соответствующей строкой Pageable.
+    // Поиск выполняется по тому же N, Block, Precision и Algorithm.
+    for (auto& result : results) {
+        if (!result.verified || result.status != "OK") {
+            continue;
+        }
+
+        for (const auto& pageable : results) {
+            if (pageable.strategy != "Pageable" ||
+                !pageable.verified || pageable.status != "OK" ||
+                pageable.N != result.N ||
+                pageable.blockSize != result.blockSize ||
+                pageable.precision != result.precision ||
+                pageable.algorithm != result.algorithm) {
+                continue;
+            }
+
+            if (isValidTime(pageable.kernelMedian) &&
+                isValidTime(result.kernelMedian)) {
+                result.speedupPageableKernel =
+                    pageable.kernelMedian / result.kernelMedian;
+            }
+            if (isValidTime(pageable.totalMedian) &&
+                isValidTime(result.totalMedian)) {
+                result.speedupPageableTotal =
+                    pageable.totalMedian / result.totalMedian;
+            }
+            break;
+        }
+    }
 }
-
-

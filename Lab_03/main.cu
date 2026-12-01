@@ -473,6 +473,9 @@ int main(int argc, char** argv) try {
             continue;
         }
 
+        // Для SpeedupPageable нужны результаты всех стратегий одного N.
+        std::vector<BenchmarkResult> allResults;
+
         for (MemoryStrategy strategy : strategies) {
             std::cout << "\nMemory strategy: "
                       << strategyName(strategy) << '\n';
@@ -528,31 +531,43 @@ int main(int argc, char** argv) try {
                 }
             }
 
-            calculateBenchmarkMetrics(strategyResults, gpuInfo);
-
-            for (const BenchmarkResult& result : strategyResults) {
-                writeCSVRow(csv, result, gpuInfo);
-
-                std::cout << "\n  [" << result.algorithm << "] "
-                          << result.status << '\n';
-                printMetric("    Kernel: ", result.gflopsKernel, " GFLOPS");
-                printMetric(" | of GPU peak: ", result.peakUtilizationKernelPct, "%");
-                printMetric("\n    Total: ", result.gflopsTotal, " GFLOPS");
-                printMetric(" | of GPU peak: ", result.peakUtilizationTotalPct, "%");
-                printMetric("\n    CPU: ", result.cpuGflops, " GFLOPS");
-                printMetric(" | of 1-core peak: ", result.cpuPeakUtilizationPct, "%");
-                printMetric("\n    CPU speedup (Kernel): ", result.speedupCPUKernel, "x");
-                printMetric(" | (Total): ", result.speedupCPUTotal, "x");
-                printMetric("\n    Naive speedup (Kernel): ", result.speedupNaiveKernel, "x");
-                printMetric(" | (Total): ", result.speedupNaiveTotal, "x");
-                std::cout << '\n';
-            }
+            allResults.insert(
+                allResults.end(), strategyResults.begin(), strategyResults.end());
 
             if (!contextAlive) {
+                // Сохраняем уже завершённые случаи текущего N, даже если
+                // CUDA-контекст стал непригоден до окончания всех стратегий.
+                calculateBenchmarkMetrics(allResults, gpuInfo);
+                for (const BenchmarkResult& partialResult : allResults) {
+                    writeCSVRow(csv, partialResult, gpuInfo);
+                }
                 std::cerr << "Fatal: GPU context is no longer usable. "
                              "Partial results saved to " << csvFileName << '\n';
                 return EXIT_FATAL;
             }
+        }
+
+        // Теперь доступны и строки Pageable, и строки остальных стратегий.
+        calculateBenchmarkMetrics(allResults, gpuInfo);
+
+        for (const BenchmarkResult& result : allResults) {
+            writeCSVRow(csv, result, gpuInfo);
+
+            std::cout << "\n  [" << result.strategy << " | "
+                      << result.algorithm << "] " << result.status << '\n';
+            printMetric("    Kernel: ", result.gflopsKernel, " GFLOPS");
+            printMetric(" | of GPU peak: ", result.peakUtilizationKernelPct, "%");
+            printMetric("\n    Total: ", result.gflopsTotal, " GFLOPS");
+            printMetric(" | of GPU peak: ", result.peakUtilizationTotalPct, "%");
+            printMetric("\n    CPU: ", result.cpuGflops, " GFLOPS");
+            printMetric(" | of 1-core peak: ", result.cpuPeakUtilizationPct, "%");
+            printMetric("\n    CPU speedup (Kernel): ", result.speedupCPUKernel, "x");
+            printMetric(" | (Total): ", result.speedupCPUTotal, "x");
+            printMetric("\n    Naive speedup (Kernel): ", result.speedupNaiveKernel, "x");
+            printMetric(" | (Total): ", result.speedupNaiveTotal, "x");
+            printMetric("\n    Pageable speedup (Kernel): ", result.speedupPageableKernel, "x");
+            printMetric(" | (Total): ", result.speedupPageableTotal, "x");
+            std::cout << '\n';
         }
     }
 
