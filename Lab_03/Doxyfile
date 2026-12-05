@@ -28,6 +28,9 @@ EXCLUDE_PATTERNS       = */build/* */build-*/* */cmake-build-*/* */.git/*
 EXTRACT_ALL            = YES
 EXTRACT_PRIVATE        = YES
 EXTRACT_STATIC         = YES
+EXTRACT_LOCAL_CLASSES  = YES
+HIDE_UNDOC_MEMBERS     = NO
+HIDE_UNDOC_CLASSES     = NO
 
 # ------------------------------------------------------------------------------
 # Специфичные настройки для CUDA
