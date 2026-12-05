@@ -1,0 +1,49 @@
+﻿Batch ID: 20261205T151341.6184933Z_805c3cd0f8
+UTC start: 20261205T151341.6184933Z
+Hostname: FASTDEVELOPMENT
+Script directory: C:\Users\89137\test_projects\NSU_Parallel_methods_on_Super_Computers\Lab_03
+Operating system: Microsoft Windows NT 10.0.26300.0
+PowerShell version: 5.1.26100.10068
+
+Precision builds:
+  float: build-float, MATRIX_USE_DOUBLE=OFF
+  double: build-double, MATRIX_USE_DOUBLE=ON
+
+Matrix sizes: 256
+Block sizes: 16
+SKIP_BUILD: False
+CMAKE_ARGS: default
+
+NUM_WARMUP and NUM_REPEATS:
+  See config.hpp in the source tree.
+
+Git commit:
+f9346e428aaa37af69b3ec4d4c0e480befcb76b4
+
+Git status:
+ M ../.gitignore
+ M ../Lab_02/visual_scripts/visualisations/seaborn_hybrid_metrics_NKS.png
+ M ../Lab_02/visual_scripts/visualisations/seaborn_hybrid_time_sorted_NKS.png
+ M ../Lab_02/visual_scripts/visualisations/seaborn_pure_mpi_NKS.png
+ M main.cu
+ M peak.cu
+ M peak.hpp
+?? results/batch_20261205T141620.4519717Z_731fda2296/
+?? results/batch_20261205T142001.8860323Z_12bc206fb3/
+?? results/batch_20261205T142028.3041339Z_58b1fe31d3/
+?? results/batch_20261205T142105.1007446Z_811cca36c1/
+?? results/batch_20261205T143431.5381965Z_bb1b2299f5/
+?? results/batch_20261205T145458.3240480Z_067ef4c85a/
+?? results/batch_20261205T150237.4450386Z_423a44403f/
+
+Source file checksums:
+562054dba0e60e47fd00e7981040c52b4011611946ea5d495740667e3d52f309  benchmark.ps1
+74881e8e90422da884a07a5e4d92803dce0ec9293256cb7ff112d75e64eb331f  benchmark.sh
+ffe817519b4d1628a0b46fae53fe9a38f84eeed1f5a589a6d4d871b33a10e74f  CMakeLists.txt
+f97665995ef69130405b1b485d6c2a55ef0cd67d051e8e7f9ff4ab84dfeb1420  config.hpp
+08779e97cb039dbf490400fd7759e18defd9d89b058f87f23f3039822320c768  main.cu
+341bbabcd86e771f9ce2f2fabe189ee57f6ae13a302f2193d87764c0a0474fad  benchmark.cu
+81d99d1198fc50334b74d0567c17d2c68addb78deba815b5114bd1a789315dd2  peak.cu
+78bdee430b9993322826d42b40c9e63676688a156ee408c69e65a709449c160c  peak.hpp
+float actual matrix sizes: 256
+double actual matrix sizes: 256

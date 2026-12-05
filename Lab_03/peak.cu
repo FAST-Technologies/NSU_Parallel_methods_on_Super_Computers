@@ -28,6 +28,7 @@
 #include <type_traits>
 #include <set>
 #include <utility>
+#include <cstring>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -154,6 +155,108 @@ double cpuClockGHz()
 #endif
 }
 
+
+/**
+ * @brief Определяет FP32 FLOP/cycle для известных AMD Zen.
+ *
+ * @return 32 для Zen 4, 64 для Zen 5,
+ *         -1 для AMD с неизвестной моделью,
+ *          0 для не-AMD или неподдерживаемой платформы.
+ */
+int amdZenFp32FlopsPerCycle()
+{
+#if defined(_MSC_VER)
+
+    int regs[4] = {};
+
+    __cpuid(regs, 0);
+
+    char vendor[13] = {};
+    std::memcpy(vendor,     &regs[1], 4); // EBX
+    std::memcpy(vendor + 4, &regs[3], 4); // EDX
+    std::memcpy(vendor + 8, &regs[2], 4); // ECX
+
+    if (std::string(vendor) != "AuthenticAMD") {
+        return 0;
+    }
+
+    __cpuidex(regs, 1, 0);
+    const unsigned int signature =
+        static_cast<unsigned int>(regs[0]);
+
+#elif defined(__x86_64__) || defined(__i386__)
+
+    unsigned int eax = 0;
+    unsigned int ebx = 0;
+    unsigned int ecx = 0;
+    unsigned int edx = 0;
+
+    if (!__get_cpuid(0, &eax, &ebx, &ecx, &edx)) {
+        return 0;
+    }
+
+    char vendor[13] = {};
+    std::memcpy(vendor,     &ebx, 4);
+    std::memcpy(vendor + 4, &edx, 4);
+    std::memcpy(vendor + 8, &ecx, 4);
+
+    if (std::string(vendor) != "AuthenticAMD") {
+        return 0;
+    }
+
+    if (!__get_cpuid(1, &eax, &ebx, &ecx, &edx)) {
+        return -1;
+    }
+
+    const unsigned int signature = eax;
+
+#else
+    return 0;
+#endif
+
+    const unsigned int baseFamily =
+        (signature >> 8) & 0xF;
+
+    const unsigned int baseModel =
+        (signature >> 4) & 0xF;
+
+    const unsigned int extFamily =
+        (signature >> 20) & 0xFF;
+
+    const unsigned int extModel =
+        (signature >> 16) & 0xF;
+
+    const unsigned int family =
+        (baseFamily == 0xF)
+            ? baseFamily + extFamily
+            : baseFamily;
+
+    const unsigned int model =
+        (baseFamily == 0x6 || baseFamily == 0xF)
+            ? (extModel << 4) | baseModel
+            : baseModel;
+
+    // AMD Family 19h: известные модели Zen 4.
+    if (family == 0x19 &&
+        ((model >= 0x10 && model <= 0x1F) ||
+         (model >= 0x60 && model <= 0x7F) ||
+         (model >= 0xA0 && model <= 0xAF))) {
+        return 32;
+    }
+
+    // AMD Family 1Ah: известные модели Zen 5.
+    // Модели 50h–5Fh намеренно не включены.
+    if (family == 0x1A &&
+        ((model <= 0x4F) ||
+         (model >= 0x60 && model <= 0x7F) ||
+         (model >= 0xD0 && model <= 0xD7))) {
+        return 64;
+    }
+
+    return -1;
+}
+
+
 /**
  * @brief FP32-операций за такт на ядро по набору SIMD-инструкций.
  *
@@ -168,30 +271,99 @@ double cpuClockGHz()
  * @note Детектирование выполняется на текущем ядре. Для E-core оценка
  *       может быть завышена — задавайте LAB_CPU_ECORE_FP32_FLOPS_PER_CYCLE.
  */
+
 int cpuFp32FlopsPerCycle()
 {
 #if defined(_MSC_VER)
-    int regs[4] = {0, 0, 0, 0};
+
+    int regs[4] = {};
+
+    __cpuid(regs, 0);
+    const int maxLeaf = regs[0];
+
+    if (maxLeaf < 1) {
+        return 8;
+    }
+
     __cpuidex(regs, 1, 0);
-    const bool fma = (regs[2] & (1 << 12)) != 0;
-    const bool avx = (regs[2] & (1 << 28)) != 0;
-    __cpuidex(regs, 7, 0);
-    const bool avx2 = (regs[1] & (1 << 5)) != 0;
-    const bool avx512 = (regs[1] & (1 << 16)) != 0;
+
+    const unsigned int ecx =
+        static_cast<unsigned int>(regs[2]);
+
+    const bool fma = (ecx & (1u << 12)) != 0;
+    const bool osxsave = (ecx & (1u << 27)) != 0;
+    const bool avx = (ecx & (1u << 28)) != 0;
+
+    if (!avx || !osxsave) {
+        return 8;
+    }
+
+    const unsigned long long xcr0 = _xgetbv(0);
+
+    const bool avxStateEnabled =
+        (xcr0 & 0x6) == 0x6;
+
+    if (!avxStateEnabled) {
+        return 8;
+    }
+
+    bool avx2 = false;
+    bool avx512 = false;
+
+    if (maxLeaf >= 7) {
+        __cpuidex(regs, 7, 0);
+
+        const unsigned int ebx =
+            static_cast<unsigned int>(regs[1]);
+
+        avx2 = (ebx & (1u << 5)) != 0;
+        avx512 = (ebx & (1u << 16)) != 0;
+    }
+
+    const bool avx512StateEnabled =
+        (xcr0 & 0xE6) == 0xE6;
+
 #elif defined(__x86_64__) || defined(__i386__)
+
     const bool fma = __builtin_cpu_supports("fma");
     const bool avx = __builtin_cpu_supports("avx");
     const bool avx2 = __builtin_cpu_supports("avx2");
     const bool avx512 = __builtin_cpu_supports("avx512f");
+
+    const bool avx512StateEnabled = avx512;
+
 #else
     return 0;
 #endif
-#if defined(_MSC_VER) || defined(__x86_64__) || defined(__i386__)
-    if (avx512) return 64;
-    if (avx2 && fma) return 32;
-    if (avx) return 16;
+
+    // Сначала проверяем микроархитектуру AMD.
+    const int amdFp32 = amdZenFp32FlopsPerCycle();
+
+    if (amdFp32 > 0) {
+        return amdFp32;
+    }
+
+    // Неизвестная AMD-модель с AVX-512:
+    // не выдаём потенциально завышенный theoretical peak.
+    if (amdFp32 < 0 && avx512) {
+        return 0;
+    }
+
+    // Intel и остальные известные модели:
+    // оставляем существующую оценку по SIMD.
+    if (avx512 && avx512StateEnabled && fma) {
+        return 64;
+    }
+
+    if (avx2 && fma) {
+        return 32;
+    }
+
+    if (avx) {
+        return 16;
+    }
+
     return 8;
-#endif
 }
 
 /**
@@ -257,15 +429,16 @@ int envCpuIdOr(const char* name, int fallback)
     return static_cast<int>(value);
 }
 
+#ifdef __linux__
+
 /**
  * @brief Максимальная частота указанного логического CPU из sysfs, ГГц.
  *
  * @param cpuId Номер логического CPU.
- * @return Частота в ГГц; 0.0, если файл недоступен или платформа не Linux.
+ * @return Частота в ГГц; 0.0, если файл недоступен.
  */
 double readCpuMaxClockGHz(int cpuId)
 {
-#ifdef __linux__
     const std::string path =
         "/sys/devices/system/cpu/cpu" + std::to_string(cpuId) +
         "/cpufreq/cpuinfo_max_freq";
@@ -276,10 +449,242 @@ double readCpuMaxClockGHz(int cpuId)
     if (file >> kHz && kHz > 0.0) {
         return kHz / 1.0e6;
     }
-#endif
 
     return 0.0;
 }
+
+#endif
+
+#ifdef _WIN32
+
+/**
+ * @brief Информация об одном логическом процессоре Windows.
+ *
+ * cpuId — порядковый номер логического CPU в результирующем списке.
+ * group и processorNumber — реальные координаты Windows processor group.
+ */
+struct WindowsCpuInfo {
+    int cpuId = -1;
+    WORD group = 0;
+    BYTE processorNumber = 0;
+};
+
+/**
+ * @brief Топология Windows CPU.
+ */
+struct WindowsCpuTopology {
+    std::vector<WindowsCpuInfo> logicalCpus;
+    int physicalCoreCount = 0;
+};
+
+/**
+ * @brief Получает топологию физических и логических процессоров Windows.
+ *
+ * @details Использует GetLogicalProcessorInformationEx.
+ *          Каждая запись RelationProcessorCore соответствует физическому
+ *          ядру, а GroupMask содержит логические процессоры этого ядра.
+ *
+ * @return Топология CPU. Пустая структура при ошибке API.
+ */
+WindowsCpuTopology readWindowsCpuTopology()
+{
+    WindowsCpuTopology result;
+
+    DWORD bufferSize = 0;
+
+    GetLogicalProcessorInformationEx(
+        RelationProcessorCore,
+        nullptr,
+        &bufferSize
+    );
+
+    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER ||
+        bufferSize == 0) {
+        return result;
+    }
+
+    std::vector<BYTE> buffer(bufferSize);
+
+    auto* first =
+        reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(
+            buffer.data()
+        );
+
+    if (!GetLogicalProcessorInformationEx(
+            RelationProcessorCore,
+            first,
+            &bufferSize)) {
+        return result;
+    }
+
+    BYTE* current = buffer.data();
+    BYTE* end = current + bufferSize;
+
+    while (current + sizeof(DWORD) * 2 <= end) {
+        auto* entry =
+            reinterpret_cast<
+                PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX
+            >(current);
+
+        if (entry->Size == 0 ||
+            current + entry->Size > end) {
+            break;
+        }
+
+        if (entry->Relationship == RelationProcessorCore) {
+            const PROCESSOR_RELATIONSHIP& processor =
+                entry->Processor;
+
+            bool coreHasLogicalProcessors = false;
+
+            for (WORD groupIndex = 0;
+                 groupIndex < processor.GroupCount;
+                 ++groupIndex) {
+
+                const GROUP_AFFINITY& groupMask =
+                    processor.GroupMask[groupIndex];
+
+                const KAFFINITY mask = groupMask.Mask;
+
+                for (int bit = 0;
+                     bit < static_cast<int>(
+                         sizeof(KAFFINITY) * 8
+                     );
+                     ++bit) {
+
+                    const KAFFINITY bitMask =
+                        static_cast<KAFFINITY>(1) << bit;
+
+                    if ((mask & bitMask) == 0) {
+                        continue;
+                    }
+
+                    WindowsCpuInfo cpu;
+
+                    cpu.cpuId = static_cast<int>(
+                        result.logicalCpus.size()
+                    );
+
+                    cpu.group = groupMask.Group;
+                    cpu.processorNumber =
+                        static_cast<BYTE>(bit);
+
+                    result.logicalCpus.push_back(cpu);
+                    coreHasLogicalProcessors = true;
+                }
+            }
+
+            if (coreHasLogicalProcessors) {
+                ++result.physicalCoreCount;
+            }
+        }
+
+        current += entry->Size;
+    }
+
+    return result;
+}
+
+/**
+ * @brief Определяет пик CPU в Windows.
+ *
+ * @details Предполагается однородная топология CPU:
+ *          все физические ядра имеют одинаковую архитектуру.
+ *
+ *          Частота по умолчанию берётся из Windows Registry (~MHz).
+ *          Она является сообщаемой базовой частотой, а не гарантированной
+ *          максимальной Turbo-частотой.
+ *
+ *          SIMD-возможности определяются через CPUID/XGETBV.
+ *
+ * @return Пик CPU в поле pCore. Поле eCore остаётся пустым.
+ */
+CpuPeak detectWindowsCpuPeak()
+{
+    CpuPeak peak;
+
+    const WindowsCpuTopology topology =
+        readWindowsCpuTopology();
+
+    if (topology.physicalCoreCount <= 0 ||
+        topology.logicalCpus.empty()) {
+
+        std::cerr
+            << "Warning: Windows CPU topology was not detected. "
+            << "CPU theoretical peak is unavailable.\n";
+
+        return peak;
+    }
+
+    CpuCorePeak& cpu = peak.pCore;
+
+    cpu.coreCount = topology.physicalCoreCount;
+
+    // По умолчанию выбираем первый обнаруженный логический CPU.
+    // LAB_CPU_PCORE_CPU позволяет выбрать другой порядковый номер.
+    cpu.cpuId = envCpuIdOr(
+        "LAB_CPU_PCORE_CPU",
+        topology.logicalCpus.front().cpuId
+    );
+
+    if (cpu.cpuId >=
+        static_cast<int>(topology.logicalCpus.size())) {
+
+        std::cerr
+            << "Warning: LAB_CPU_PCORE_CPU is outside the "
+            << "detected Windows CPU topology. Using CPU 0.\n";
+
+        cpu.cpuId = topology.logicalCpus.front().cpuId;
+    }
+
+    // Windows Registry ~MHz — сообщаемая частота.
+    // Это не гарантированная максимальная Boost-частота.
+    cpu.clockGHz = envOr(
+        "LAB_CPU_PCORE_CLOCK_GHZ",
+        cpuClockGHz()
+    );
+
+    const int detectedFp32 =
+        cpuFp32FlopsPerCycle();
+
+    cpu.fp32FlopsPerCycle = envIntOr(
+        "LAB_CPU_PCORE_FP32_FLOPS_PER_CYCLE",
+        detectedFp32
+    );
+
+    // FP64/FP32 = 1/2 — модельное предположение.
+    cpu.fp64FlopsPerCycle = envIntOr(
+        "LAB_CPU_PCORE_FP64_FLOPS_PER_CYCLE",
+        cpu.fp32FlopsPerCycle / 2
+    );
+
+    if (cpu.clockGHz > 0.0 &&
+        cpu.fp32FlopsPerCycle > 0) {
+
+        cpu.peakFP32GFLOPS =
+            cpu.clockGHz * cpu.fp32FlopsPerCycle;
+
+        cpu.aggregateFP32GFLOPS =
+            cpu.peakFP32GFLOPS * cpu.coreCount;
+    }
+
+    if (cpu.clockGHz > 0.0 &&
+        cpu.fp64FlopsPerCycle > 0) {
+
+        cpu.peakFP64GFLOPS =
+            cpu.clockGHz * cpu.fp64FlopsPerCycle;
+
+        cpu.aggregateFP64GFLOPS =
+            cpu.peakFP64GFLOPS * cpu.coreCount;
+    }
+
+    // На однородном AMD CPU нет разделения на P- и E-ядра.
+    peak.hybridTopologyDetected = false;
+
+    return peak;
+}
+
+#endif
 
 #ifdef __linux__
 
@@ -380,6 +785,56 @@ int readIntelCoreTypeOnCpu(int cpuId)
 }
 
 #endif
+
+/**
+ * @brief Определяет FP32 FLOP/cycle на конкретном логическом CPU.
+ *
+ * @details Временно закрепляет текущий поток на cpuId, выполняет CPUID
+ *          и восстанавливает исходную affinity.
+ *
+ * @param cpuId Номер логического CPU.
+ * @return FLOP/cycle либо 0, если определить не удалось.
+ */
+int cpuFp32FlopsPerCycleOnCpu(int cpuId)
+{
+#if defined(__x86_64__) || defined(__i386__)
+
+    if (cpuId < 0 || cpuId >= CPU_SETSIZE) {
+        return 0;
+    }
+
+    cpu_set_t originalMask;
+    cpu_set_t targetMask;
+
+    if (sched_getaffinity(0, sizeof(originalMask), &originalMask) != 0) {
+        return 0;
+    }
+
+    CPU_ZERO(&targetMask);
+    CPU_SET(cpuId, &targetMask);
+
+    if (sched_setaffinity(0, sizeof(targetMask), &targetMask) != 0) {
+        return 0;
+    }
+
+    // CPUID теперь выполняется на выбранном логическом CPU.
+    const int result = cpuFp32FlopsPerCycle();
+
+    if (sched_setaffinity(0, sizeof(originalMask), &originalMask) != 0) {
+        std::cerr
+            << "Warning: failed to restore CPU affinity "
+            << "after SIMD detection on CPU " << cpuId << '\n';
+
+        return 0;
+    }
+
+    return result;
+
+#else
+    (void)cpuId;
+    return 0;
+#endif
+}
 
 /**
  * @brief Считывает топологию всех логических CPU из sysfs.
@@ -557,17 +1012,20 @@ GpuPeak detectGpuPeak(int device)
 }
 
 /**
- * @brief Определяет топологию и пик CPU (реализация).
+ * @brief Определяет топологию и теоретический пик CPU.
  *
- * @note Только Linux: sysfs + CPUID. При пустой или неклассифицируемой
- *       топологии фиктивный «один P-core» не подставляется — поля
- *       остаются нулевыми, выводится предупреждение.
+ * @note Linux использует существующую реализацию sysfs + CPUID.
+ *       Windows использует отдельную реализацию Windows API + CPUID.
  */
 CpuPeak detectCpuPeak()
 {
     CpuPeak peak;
 
-#ifdef __linux__
+#ifdef _WIN32
+
+    return detectWindowsCpuPeak();
+
+#elif defined(__linux__)
     const auto topology = readCpuTopology();
 
     if (!topology.empty()) {

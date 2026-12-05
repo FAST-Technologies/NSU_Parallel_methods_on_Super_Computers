@@ -389,13 +389,23 @@ int main(int argc, char** argv) try {
     const double gpuPeak = isFloat ? gpuInfo.gpu.peakFP32TFLOPS
                                    : gpuInfo.gpu.peakFP64TFLOPS;
 
-    if (gpuInfo.cpu.pCore.cpuId < 0 ||
-        gpuInfo.cpu.pCore.peakFP32GFLOPS <= 0.0 ||
-        gpuInfo.cpu.pCore.peakFP64GFLOPS <= 0.0) {
+    // if (gpuInfo.cpu.pCore.cpuId < 0 ||
+    //     gpuInfo.cpu.pCore.peakFP32GFLOPS <= 0.0 ||
+    //     gpuInfo.cpu.pCore.peakFP64GFLOPS <= 0.0) {
+    //     std::cerr
+    //         << "Fatal: P-core CPU peak is unavailable. "
+    //         << "Check CPU topology and LAB_CPU_PCORE_* settings.\n";
+    //     return EXIT_FATAL;
+    // }
+    const bool cpuPcorePeakAvailable =
+        gpuInfo.cpu.pCore.cpuId >= 0 &&
+        gpuInfo.cpu.pCore.peakFP32GFLOPS > 0.0 &&
+        gpuInfo.cpu.pCore.peakFP64GFLOPS > 0.0;
+
+    if (!cpuPcorePeakAvailable) {
         std::cerr
-            << "Fatal: P-core CPU peak is unavailable. "
-            << "Check CPU topology and LAB_CPU_PCORE_* settings.\n";
-        return EXIT_FATAL;
+            << "Warning: P-core CPU peak is unavailable. "
+            << "CPU theoretical peak metrics will be reported as N/A.\n";
     }
 
     std::cout << "========== THEORETICAL PEAK (" << kPrecisionName << ") ==========\n"
@@ -415,7 +425,7 @@ int main(int argc, char** argv) try {
 
         std::cout << "  CPU id: " << core.cpuId << '\n';
         std::cout << "  Physical cores: " << core.coreCount << '\n';
-        std::cout << "  Max clock: " << core.clockGHz << " GHz\n";
+        std::cout << "  Reported clock: " << core.clockGHz << " GHz\n";
 
         std::cout << "  FP32: "
                 << core.fp32FlopsPerCycle << " FLOP/cycle";
@@ -434,14 +444,41 @@ int main(int argc, char** argv) try {
 
     std::cout << "\nCPU theoretical peak:\n";
 
-    printCpuCore("P-cores", gpuInfo.cpu.pCore);
-    printCpuCore("E-cores", gpuInfo.cpu.eCore);
+#ifdef _WIN32
 
+    // Windows: однородная топология CPU.
+    if (cpuPcorePeakAvailable) {
+        printCpuCore("CPU cores", gpuInfo.cpu.pCore);
+    } else {
+        std::cout << "CPU cores: N/A (topology not detected)\n";
+    }
+
+#elif defined(__linux__)
+
+    // Linux: раздельное отображение P-core и E-core.
+    if (cpuPcorePeakAvailable) {
+        printCpuCore("P-cores", gpuInfo.cpu.pCore);
+    } else {
+        std::cout << "P-cores: N/A (topology not detected)\n";
+    }
+
+    if (gpuInfo.cpu.eCore.cpuId >= 0) {
+        printCpuCore("E-cores", gpuInfo.cpu.eCore);
+    } else {
+        std::cout << "E-cores: N/A (topology not detected)\n";
+    }
+
+#endif
+
+#ifdef _WIN32
+    // Однородная топология Windows CPU: E-cores не предусмотрены.
+#elif defined(__linux__)
     if (!gpuInfo.cpu.hybridTopologyDetected) {
         std::cout
             << "  Warning: hybrid CPU topology was not detected; "
             << "E-core peak is unavailable.\n";
     }
+#endif
     std::cout << "\n\nBlock size: " << getBlockSize() << " x " << getBlockSize() << '\n';
 
     // Алгоритмы умножения матриц, участвующие в сравнении.
@@ -638,7 +675,13 @@ int main(int argc, char** argv) try {
             printMetric("\n    Total: ", result.gflopsTotal, " GFLOPS");
             printMetric(" | of GPU peak: ", result.peakUtilizationTotalPct, "%");
             printMetric("\n    CPU: ", result.cpuGflops, " GFLOPS");
-            printMetric(" | of 1 P-core peak: ", result.cpuPcorePeakUtilizationPct, "%");
+#ifdef _WIN32
+            printMetric(" | of 1 CPU core peak: ",
+                        result.cpuPcorePeakUtilizationPct, "%");
+#else
+            printMetric(" | of 1 P-core peak: ",
+                        result.cpuPcorePeakUtilizationPct, "%");
+#endif
             printMetric("\n    CPU speedup (Kernel): ", result.speedupCPUKernel, "x");
             printMetric(" | (Total): ", result.speedupCPUTotal, "x");
             printMetric("\n    Naive speedup (Kernel): ", result.speedupNaiveKernel, "x");

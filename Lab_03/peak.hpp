@@ -41,7 +41,11 @@ struct GpuPeak {
     double peakFP64TFLOPS = 0.0; ///< Теоретический пик FP64, TFLOPS (0 — неизвестно).
 };
 
-/** @brief Пик одного типа ядер CPU (P-core или E-core). */
+/** @brief Пик одного типа ядер CPU.
+ *
+ * @details Linux: P-core или E-core.
+ *          Windows: группа одинаковых ядер процессора.
+ */
 struct CpuCorePeak {
     int coreCount = 0; ///< Число физических ядер данного типа (SMT не удваивает).
 
@@ -62,10 +66,10 @@ struct CpuCorePeak {
     double aggregateFP64GFLOPS = 0.0; ///< Суммарный пик FP64, GFLOPS.
 };
 
-/** @brief Сводная информация о пиковой производительности CPU с раздельными пиками P- и E-ядер. */
+/** @brief Сводная информация о пиковой производительности CPU. */
 struct CpuPeak {
-    CpuCorePeak pCore; ///< Производительные ядра (Intel Core / аналоги).
-    CpuCorePeak eCore; ///< Энергоэффективные ядра (Intel Atom / аналоги).
+    CpuCorePeak pCore; ///< Производительные ядра (Linux: P-cores; Windows: основные ядра CPU).
+    CpuCorePeak eCore; ///< Энергоэффективные ядра (Linux: E-cores; Windows: не используется).
 
     bool hybridTopologyDetected = false; ///< true, если обнаружены оба типа ядер.
 };
@@ -88,9 +92,9 @@ GpuPeak detectGpuPeak(int device);
  *
  * @return Заполненная структура CpuPeak с характеристиками P-ядер и E-ядер.
  *
- * @note Детектирование реализовано только для Linux (sysfs + CPUID).
- *       На других платформах и при неизвестной топологии поля остаются
- *       нулевыми и выводится предупреждение; main() считает отсутствие
- *       данных о P-core фатальной ошибкой.
+ * @note Linux: топология из sysfs + CPUID.
+ *       Windows: топология через GetLogicalProcessorInformationEx
+ *       и SIMD-возможности через CPUID/XGETBV.
+ *       При неизвестной топологии поля остаются нулевыми.
  */
 CpuPeak detectCpuPeak();

@@ -1,0 +1,2 @@
+float N=256 block=16 exit_code=1
+double N=256 block=16 exit_code=1
