@@ -287,6 +287,55 @@ cudaError_t prefetchManaged(const void* ptr, std::size_t bytes, bool toCpu)
 int g_blockSize = TILE_SIZE;
 
 /**
+ * @brief Закреплённые (pinned) host-буферы входных и выходной матриц.
+ *
+ * @details Выделяются и заполняются один раз на размер N функцией
+ *          preparePinnedHost() — вне измеряемого участка. Стратегии Pinned
+ *          и PinnedStreams передают данные прямо из этих буферов и в них.
+ *
+ *          Почему не внутри замера: cudaMallocHost/cudaFreeHost — очень
+ *          дорогие операции (ОС закрепляет каждую страницу; для 3 x 256 МиБ
+ *          это сотни миллисекунд), а std::copy из std::vector в pinned-буфер
+ *          и обратно добавляет ещё ~1.5 ГБ проходов по памяти. Ускорение
+ *          передачи от pinned-памяти (~2x) на этом фоне незаметно, поэтому
+ *          прежняя версия показывала Pinned медленнее Pageable. В реальной
+ *          программе pinned-буфер выделяется один раз и данные формируются
+ *          сразу в нём, а затем он многократно переиспользуется.
+ */
+struct PinnedHostSet {
+    CudaBuffer<BASE_TYPE, MemoryKind::PinnedHost> A, B, C; ///< Матрицы A, B, C.
+    int N = 0;                 ///< Размер, для которого подготовлены буферы; 0 — нет.
+    const BASE_TYPE* srcA = nullptr; ///< Источник A (для контроля соответствия).
+    const BASE_TYPE* srcB = nullptr; ///< Источник B (для контроля соответствия).
+};
+
+/** @brief Единственный набор pinned-буферов текущего N. */
+PinnedHostSet& pinnedHost()
+{
+    static PinnedHostSet set;
+    return set;
+}
+
+/**
+ * @brief Возвращает pinned-буферы, подготовленные для этих A, B и N.
+ * @throws std::logic_error если preparePinnedHost() не вызывалась для них.
+ */
+PinnedHostSet& requirePinnedHost(
+    const std::vector<BASE_TYPE>& A,
+    const std::vector<BASE_TYPE>& B,
+    int N)
+{
+    PinnedHostSet& set = pinnedHost();
+    if (set.N != N || set.srcA != A.data() || set.srcB != B.data() ||
+        set.A.get() == nullptr) {
+        throw std::logic_error(
+            "Pinned host buffers are not prepared for N = " + std::to_string(N) +
+            " (call preparePinnedHost() before Pinned strategies)");
+    }
+    return set;
+}
+
+/**
  * @brief Запускает статически тайлированное ядро с фиксированным Tile.
  *
  * @details Вспомогательная функция диспетчеризации: размер статической
@@ -427,9 +476,11 @@ struct DrainGuard {
  *          и UnifiedManaged.
  *
  *          H2D и D2H для Pageable/Pinned содержат только передачу между
- *          CPU и GPU. Выделение pinned-буферов, копирование в них и обратно,
- *          выделение и освобождение ресурсов GPU входят в Total.
- *          Создание cuBLAS-handle не входит.
+ *          CPU и GPU. Выделение и освобождение ресурсов GPU входят в Total.
+ *          Pinned-буферы host-стороны готовятся заранее (preparePinnedHost)
+ *          и в Total не входят — так же, как не входит выделение и
+ *          заполнение std::vector для Pageable. Создание cuBLAS-handle
+ *          не входит.
  *
  * @param algorithm Алгоритм умножения матриц.
  * @param strategy Стратегия управления памятью.
@@ -456,41 +507,36 @@ Timing runFullMatrix(
         handle = sharedHandle();
     }
 
+    const std::size_t matrixElements =
+        static_cast<std::size_t>(N) * static_cast<std::size_t>(N);
+    const std::size_t matrixBytes = matrixElements * sizeof(BASE_TYPE);
+
+    const bool usePinned = (strategy == MemoryStrategy::Pinned);
+    const bool useManaged =
+        strategy == MemoryStrategy::UnifiedPrefetch ||
+        strategy == MemoryStrategy::UnifiedManaged;
+
+    // Host-буферы выбираются до начала замера: для Pinned это заранее
+    // выделенные и заполненные pinned-буферы (без копирования в замере).
+    const BASE_TYPE* h_A = A.data();
+    const BASE_TYPE* h_B = B.data();
+    BASE_TYPE* h_C = C.data();
+
+    if (usePinned) {
+        PinnedHostSet& pinned = requirePinnedHost(A, B, N);
+        h_A = pinned.A.get();
+        h_B = pinned.B.get();
+        h_C = pinned.C.get();
+    }
+
     const auto totalStart = Clock::now();
 
     // Область видимости ресурсов: их освобождение входит в Total.
     {
-        const std::size_t matrixElements =
-            static_cast<std::size_t>(N) * static_cast<std::size_t>(N);
-        const std::size_t matrixBytes = matrixElements * sizeof(BASE_TYPE);
-
-        const bool usePinned = (strategy == MemoryStrategy::Pinned);
-        const bool useManaged =
-            strategy == MemoryStrategy::UnifiedPrefetch ||
-            strategy == MemoryStrategy::UnifiedManaged;
-
-        CudaBuffer<BASE_TYPE, MemoryKind::PinnedHost> pinnedA, pinnedB, pinnedC;
         CudaBuffer<BASE_TYPE, MemoryKind::Device> deviceA, deviceB, deviceC;
         CudaBuffer<BASE_TYPE, MemoryKind::Managed> managedA, managedB, managedC;
         CudaEvent kernelStart, kernelStop;
         DrainGuard drain;
-
-        const BASE_TYPE* h_A = A.data();
-        const BASE_TYPE* h_B = B.data();
-        BASE_TYPE* h_C = C.data();
-
-        if (usePinned) {
-            pinnedA.allocate(matrixElements);
-            pinnedB.allocate(matrixElements);
-            pinnedC.allocate(matrixElements);
-
-            std::copy(A.begin(), A.end(), pinnedA.get());
-            std::copy(B.begin(), B.end(), pinnedB.get());
-
-            h_A = pinnedA.get();
-            h_B = pinnedB.get();
-            h_C = pinnedC.get();
-        }
 
         BASE_TYPE* d_A = nullptr;
         BASE_TYPE* d_B = nullptr;
@@ -560,14 +606,16 @@ Timing runFullMatrix(
         else {
             CUDA_CHECK(cudaMemcpy(h_C, d_C, matrixBytes, cudaMemcpyDeviceToHost));
             timing.d2h = elapsedMilliseconds(downloadStart, Clock::now());
-
-            if (usePinned) {
-                std::copy(h_C, h_C + matrixElements, C.begin());
-            }
         }
     }
 
     timing.total = elapsedMilliseconds(totalStart, Clock::now());
+
+    // Только для проверки корректности (verifyResult работает с std::vector):
+    // результат уже лежит в pinned-буфере, копия в C в замер не входит.
+    if (usePinned) {
+        std::copy(h_C, h_C + matrixElements, C.begin());
+    }
     return timing;
 }
 
@@ -604,10 +652,15 @@ struct StreamEvents {
     CudaEvent d2hStart, d2hStop;       ///< Границы передачи чанка C (D2H).
 };
 
-/** @brief Набор буферов (Device и Pinned) для одного stream. */
+/**
+ * @brief Набор device-буферов для одного stream.
+ *
+ * @note Pinned host-буферы на stream больше не выделяются: чанк строк A и C
+ *       — это непрерывный участок общей pinned-матрицы (preparePinnedHost),
+ *       поэтому передачи идут прямо по смещению в ней.
+ */
 struct StreamBuffers {
     CudaBuffer<BASE_TYPE, MemoryKind::Device> deviceA, deviceC; ///< Чанки A и C в памяти GPU.
-    CudaBuffer<BASE_TYPE, MemoryKind::PinnedHost> pinnedA, pinnedC; ///< Pinned-копии (только PinnedStreams).
 };
 
 /**
@@ -617,15 +670,30 @@ struct StreamBuffers {
  * @details Матрица B передаётся на GPU один раз и используется всеми streams.
  *          Число строк на поток: ceil(N / streamCount). Все потоки
  *          стартуют от общей временной точки (reference event +
- *          cudaStreamWaitEvent), чтобы интервалы ядер можно было
- *          объединить в одной шкале.
+ *          cudaStreamWaitEvent), чтобы интервалы можно было объединить
+ *          в одной шкале.
  *
- *          H2D и D2H — максимальные длительности соответствующих передач
- *          среди streams (для H2D плюс передача B). Kernel — суммарное
- *          время, в течение которого выполнялся хотя бы один из участков
- *          ядра (объединение интервалов). Максимум по streams здесь не
- *          годится: при последовательном выполнении ядер на одном GPU
- *          он завышал бы GFLOPS почти в NUM_STREAMS раз.
+ *          Порядок постановки операций задаётся STREAMS_BREADTH_FIRST
+ *          (config.hpp). При breadth-first сначала ставятся все H2D, затем
+ *          все ядра, затем все D2H. Так копирование чанка i+1 не стоит
+ *          в очереди драйвера за ядром чанка i — это важно для Windows
+ *          (WDDM), где команды разных streams отправляются на GPU пакетами
+ *          в порядке постановки. Зависимости внутри stream сохраняются.
+ *
+ *          Метрики (все — объединение интервалов в общей шкале, т.е.
+ *          настенное время, в течение которого шла хотя бы одна операция
+ *          данного вида, включая ожидание своей очереди копирования):
+ *          - H2D = передача B + объединение интервалов H2D чанков A;
+ *          - Kernel = объединение интервалов ядер;
+ *          - D2H = объединение интервалов D2H чанков C.
+ *          Так H2D и D2H сопоставимы с полноматричными стратегиями (передаётся
+ *          тот же объём), а не занижены в NUM_STREAMS раз, как при максимуме
+ *          по одному чанку. Из-за перекрытия стадий их сумма может быть
+ *          больше Total — это и есть выигрыш от streams.
+ *
+ *          Total — от начала создания streams/событий/device-буферов до их
+ *          освобождения. Pinned host-буферы готовятся заранее и в Total
+ *          не входят (см. preparePinnedHost).
  *
  * @param algorithm Алгоритм умножения матриц.
  * @param strategy PageableStreams или PinnedStreams.
@@ -638,9 +706,9 @@ struct StreamBuffers {
  * @throws CudaError при ошибке CUDA или cuBLAS.
  *
  * @note Для pageable-памяти cudaMemcpyAsync фактически выполняется
- *       синхронно (через staging-буфер драйвера), поэтому реальное
- *       перекрытие передач и вычислений достигается только
- *       в PinnedStreams.
+ *       синхронно относительно хоста (через staging-буфер драйвера),
+ *       поэтому реальное перекрытие передач и вычислений достигается
+ *       только в PinnedStreams.
  */
 Timing runStreaming(
     Algorithm algorithm,
@@ -663,49 +731,45 @@ Timing runStreaming(
         }
     }
 
+    const bool usePinned = strategy == MemoryStrategy::PinnedStreams;
+    const std::size_t matrixElements = static_cast<std::size_t>(N) * N;
+    const std::size_t matrixBytes = matrixElements * sizeof(BASE_TYPE);
+
+    // Host-источники/приёмники выбираются до замера (без копирований).
+    const BASE_TYPE* hostA = A.data();
+    const BASE_TYPE* hostB = B.data();
+    BASE_TYPE* hostC = C.data();
+    if (usePinned) {
+        PinnedHostSet& pinned = requirePinnedHost(A, B, N);
+        hostA = pinned.A.get();
+        hostB = pinned.B.get();
+        hostC = pinned.C.get();
+    }
+
+    std::vector<int> rowCounts(streamCount, 0);
+    std::vector<std::size_t> offsets(streamCount, 0);
+    for (int i = 0; i < streamCount; ++i) {
+        const int rowOffset = i * rowsPerStream;
+        rowCounts[i] = std::max(0, std::min(rowsPerStream, N - rowOffset));
+        offsets[i] = static_cast<std::size_t>(rowOffset) * N;
+    }
+
     const auto totalStart = Clock::now();
 
     {
-        const bool usePinned = strategy == MemoryStrategy::PinnedStreams;
-        const std::size_t matrixElements = static_cast<std::size_t>(N) * N;
-        const std::size_t matrixBytes = matrixElements * sizeof(BASE_TYPE);
-
         std::vector<CudaStream> streams(streamCount);
         std::vector<StreamEvents> events(streamCount);
         std::vector<StreamBuffers> buffers(streamCount);
         CudaEvent reference;
 
         CudaBuffer<BASE_TYPE, MemoryKind::Device> deviceB;
-        CudaBuffer<BASE_TYPE, MemoryKind::PinnedHost> pinnedB;
         DrainGuard drain;
 
-        const BASE_TYPE* hostB = B.data();
-        if (usePinned) {
-            pinnedB.allocate(matrixElements);
-            std::copy(B.begin(), B.end(), pinnedB.get());
-            hostB = pinnedB.get();
-        }
-
-        std::vector<int> rowCounts(streamCount, 0);
-        std::vector<std::size_t> offsets(streamCount, 0);
-
         for (int i = 0; i < streamCount; ++i) {
-            const int rowOffset = i * rowsPerStream;
-            const int rows = std::max(0, std::min(rowsPerStream, N - rowOffset));
-            rowCounts[i] = rows;
-            offsets[i] = static_cast<std::size_t>(rowOffset) * N;
-
-            if (rows == 0) {
+            if (rowCounts[i] == 0) {
                 continue;
             }
-
-            const std::size_t elements = static_cast<std::size_t>(rows) * N;
-            if (usePinned) {
-                buffers[i].pinnedA.allocate(elements);
-                buffers[i].pinnedC.allocate(elements);
-                std::copy(A.data() + offsets[i], A.data() + offsets[i] + elements,
-                          buffers[i].pinnedA.get());
-            }
+            const std::size_t elements = static_cast<std::size_t>(rowCounts[i]) * N;
             buffers[i].deviceA.allocate(elements);
             buffers[i].deviceC.allocate(elements);
 
@@ -725,92 +789,83 @@ Timing runStreaming(
         const double bUploadTime =
             elapsedMilliseconds(bUploadStart, Clock::now());
 
-        // Общая точка отсчёта для интервалов ядер.
+        // Общая точка отсчёта для интервалов всех streams.
         CUDA_CHECK(cudaEventRecord(reference.get(), streams[0].get()));
-
-        // Гарантируем, что все остальные streams начнут работу
-        // только после фиксации общей временной точки.
         for (int i = 1; i < streamCount; ++i) {
-            CUDA_CHECK(cudaStreamWaitEvent(
-                streams[i].get(),
-                reference.get(),
-                0
-            ));
+            CUDA_CHECK(cudaStreamWaitEvent(streams[i].get(), reference.get(), 0));
         }
 
-        for (int i = 0; i < streamCount; ++i) {
-            const int rows = rowCounts[i];
-            if (rows == 0) {
-                continue;
-            }
+        const auto chunkBytes = [&](int i) {
+            return static_cast<std::size_t>(rowCounts[i]) * N * sizeof(BASE_TYPE);
+        };
 
+        // Три стадии одного stream; вызываются в порядке STREAMS_BREADTH_FIRST.
+        const auto issueH2D = [&](int i) {
             const cudaStream_t stream = streams[i].get();
-            const BASE_TYPE* hostA = usePinned
-                ? buffers[i].pinnedA.get()
-                : A.data() + offsets[i];
-            BASE_TYPE* hostC = usePinned
-                ? buffers[i].pinnedC.get()
-                : C.data() + offsets[i];
-
-            const std::size_t chunkBytes =
-                static_cast<std::size_t>(rows) * N * sizeof(BASE_TYPE);
-
             CUDA_CHECK(cudaEventRecord(events[i].h2dStart.get(), stream));
-            CUDA_CHECK(cudaMemcpyAsync(buffers[i].deviceA.get(), hostA, chunkBytes,
-                                       cudaMemcpyHostToDevice, stream));
+            CUDA_CHECK(cudaMemcpyAsync(buffers[i].deviceA.get(), hostA + offsets[i],
+                                       chunkBytes(i), cudaMemcpyHostToDevice, stream));
             CUDA_CHECK(cudaEventRecord(events[i].h2dStop.get(), stream));
+        };
+        const auto issueKernel = [&](int i) {
+            const cudaStream_t stream = streams[i].get();
             CUDA_CHECK(cudaEventRecord(events[i].kernelStart.get(), stream));
-
             launchAlgorithm(algorithm, buffers[i].deviceA.get(), deviceB.get(),
-                            buffers[i].deviceC.get(), N, rows, stream, handles[i]);
-
+                            buffers[i].deviceC.get(), N, rowCounts[i], stream, handles[i]);
             CUDA_CHECK(cudaEventRecord(events[i].kernelStop.get(), stream));
+        };
+        const auto issueD2H = [&](int i) {
+            const cudaStream_t stream = streams[i].get();
             CUDA_CHECK(cudaEventRecord(events[i].d2hStart.get(), stream));
-            CUDA_CHECK(cudaMemcpyAsync(hostC, buffers[i].deviceC.get(), chunkBytes,
-                                       cudaMemcpyDeviceToHost, stream));
+            CUDA_CHECK(cudaMemcpyAsync(hostC + offsets[i], buffers[i].deviceC.get(),
+                                       chunkBytes(i), cudaMemcpyDeviceToHost, stream));
             CUDA_CHECK(cudaEventRecord(events[i].d2hStop.get(), stream));
+        };
+
+        if constexpr (STREAMS_BREADTH_FIRST) {
+            for (int i = 0; i < streamCount; ++i) { if (rowCounts[i] > 0) issueH2D(i); }
+            for (int i = 0; i < streamCount; ++i) { if (rowCounts[i] > 0) issueKernel(i); }
+            for (int i = 0; i < streamCount; ++i) { if (rowCounts[i] > 0) issueD2H(i); }
+        } else {
+            for (int i = 0; i < streamCount; ++i) {
+                if (rowCounts[i] == 0) {
+                    continue;
+                }
+                issueH2D(i);
+                issueKernel(i);
+                issueD2H(i);
+            }
         }
 
         for (int i = 0; i < streamCount; ++i) {
             CUDA_CHECK(cudaStreamSynchronize(streams[i].get()));
         }
 
-        double maxH2D = 0.0;
-        double maxD2H = 0.0;
-        std::vector<std::pair<double, double>> kernelIntervals;
+        std::vector<std::pair<double, double>> h2dIntervals, kernelIntervals, d2hIntervals;
+        const auto at = [&](const CudaEvent& event) {
+            return eventElapsed(reference.get(), event.get());
+        };
 
         for (int i = 0; i < streamCount; ++i) {
             if (rowCounts[i] == 0) {
                 continue;
             }
-            maxH2D = std::max(maxH2D, eventElapsed(
-                events[i].h2dStart.get(), events[i].h2dStop.get()));
-            maxD2H = std::max(maxD2H, eventElapsed(
-                events[i].d2hStart.get(), events[i].d2hStop.get()));
-            kernelIntervals.emplace_back(
-                eventElapsed(reference.get(), events[i].kernelStart.get()),
-                eventElapsed(reference.get(), events[i].kernelStop.get()));
+            h2dIntervals.emplace_back(at(events[i].h2dStart), at(events[i].h2dStop));
+            kernelIntervals.emplace_back(at(events[i].kernelStart), at(events[i].kernelStop));
+            d2hIntervals.emplace_back(at(events[i].d2hStart), at(events[i].d2hStop));
         }
 
-        timing.h2d = bUploadTime + maxH2D;
+        timing.h2d = bUploadTime + unionLength(std::move(h2dIntervals));
         timing.kernel = unionLength(std::move(kernelIntervals));
-        timing.d2h = maxD2H;
-
-        if (usePinned) {
-            for (int i = 0; i < streamCount; ++i) {
-                if (rowCounts[i] == 0) {
-                    continue;
-                }
-                const std::size_t elements =
-                    static_cast<std::size_t>(rowCounts[i]) * N;
-                std::copy(buffers[i].pinnedC.get(),
-                          buffers[i].pinnedC.get() + elements,
-                          C.begin() + static_cast<std::ptrdiff_t>(offsets[i]));
-            }
-        }
+        timing.d2h = unionLength(std::move(d2hIntervals));
     }
 
     timing.total = elapsedMilliseconds(totalStart, Clock::now());
+
+    // Только для проверки корректности: копия pinned C в std::vector вне замера.
+    if (usePinned) {
+        std::copy(hostC, hostC + matrixElements, C.begin());
+    }
     return timing;
 }
 
@@ -934,6 +989,48 @@ void printGPUInfo()
     std::cout << "=====================================\n\n";
 }
 
+/** @brief Подготовка pinned-буферов (реализация; см. benchmark.hpp). */
+double preparePinnedHost(
+    const std::vector<BASE_TYPE>& A,
+    const std::vector<BASE_TYPE>& B,
+    int N)
+{
+    const std::size_t elements =
+        static_cast<std::size_t>(N) * static_cast<std::size_t>(N);
+    if (N <= 0 || A.size() != elements || B.size() != elements) {
+        throw std::invalid_argument("preparePinnedHost: invalid matrix size");
+    }
+
+    releasePinnedHost();
+    PinnedHostSet& set = pinnedHost();
+
+    const auto start = Clock::now();
+    set.A.allocate(elements);
+    set.B.allocate(elements);
+    set.C.allocate(elements);
+    std::copy(A.begin(), A.end(), set.A.get());
+    std::copy(B.begin(), B.end(), set.B.get());
+    std::fill(set.C.get(), set.C.get() + elements, BASE_TYPE{0});
+    const double elapsed = elapsedMilliseconds(start, Clock::now());
+
+    set.N = N;
+    set.srcA = A.data();
+    set.srcB = B.data();
+    return elapsed;
+}
+
+/** @brief Освобождение pinned-буферов (реализация; см. benchmark.hpp). */
+void releasePinnedHost() noexcept
+{
+    PinnedHostSet& set = pinnedHost();
+    set.N = 0;
+    set.srcA = nullptr;
+    set.srcB = nullptr;
+    set.A.reset();
+    set.B.reset();
+    set.C.reset();
+}
+
 /**
  * @brief Диспетчеризация одного эксперимента по стратегии памяти.
  *
@@ -958,6 +1055,15 @@ Timing runOneCase(
         B.size() != expectedSize ||
         C.size() != expectedSize) {
         throw std::invalid_argument("Invalid matrix buffer size");
+    }
+
+    // measureCase обнуляет C перед каждым запуском, чтобы проверка не прошла
+    // на результате прошлого запуска. Для pinned-стратегий результат пишется
+    // в pinned C, поэтому обнуляем и его — вне замера.
+    if (strategy == MemoryStrategy::Pinned ||
+        strategy == MemoryStrategy::PinnedStreams) {
+        PinnedHostSet& pinned = requirePinnedHost(A, B, N);
+        std::fill(pinned.C.get(), pinned.C.get() + expectedSize, BASE_TYPE{0});
     }
 
     switch (strategy) {
@@ -1341,6 +1447,11 @@ GPUInfo getGPUInfo() {
 
     info.gpu = detectGpuPeak(device);
     info.cpu = detectCpuPeak();
+    if (info.cpu.pCore.coreCount <= 0) {
+        std::cerr
+            << "Warning: P-core CPU peak is unavailable; "
+            << "GPU benchmark will continue.\n";
+    }
     return info;
 }
 
@@ -1511,3 +1622,742 @@ void calculateBenchmarkMetrics(
         }
     }
 }
+
+/**
+ * @file main.cu
+ * @brief Точка входа лабораторной работы №3.
+ *
+ * @details Поддерживает два режима:
+ *          1. Полный бенчмарк без аргументов командной строки.
+ *          2. Одиночный запуск для указанного размера матрицы.
+ *
+ * @author F.A.S.T. DEVELOPMENT aka Ямщиков Владимир, группа 26162.
+ * @date 02.12.2026.
+ * @version 3.1.
+ */
+
+#include "config.hpp"
+#include "matrix_kernels.hpp"
+#include "benchmark.hpp"
+#include "cuda_utils.hpp"
+
+#include <algorithm>
+#include <charconv>
+#include <cstdlib>
+#include <exception>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <iterator>
+#include <new>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <type_traits>
+#include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+namespace {
+
+/** @brief Максимальный размер матрицы в режиме одиночного запуска. */
+constexpr int MAX_SINGLE_MATRIX_SIZE = 16384;
+
+/**
+ * @brief Максимальный N для замера CPU по умолчанию.
+ *
+ * @details Наивный однопоточный алгоритм на N = 8192 с повторами занимает
+ *          часы. Переопределяется LAB_CPU_MAX_N (0 — пропустить CPU-замер).
+ */
+constexpr int DEFAULT_CPU_BASELINE_MAX_N = 2048;
+
+/** @name Коды завершения. */
+///@{
+constexpr int EXIT_FATAL = 1;    ///< Продолжать невозможно.
+constexpr int EXIT_PARTIAL = 2;  ///< Прогон завершён, часть случаев с ошибкой.
+///@}
+
+/** @brief Название точности для CSV ("f32" / "f64"). */
+constexpr const char* kPrecisionName =
+    std::is_same_v<BASE_TYPE, float> ? "f32" : "f64";
+
+/**
+ * @brief Преобразует строку в положительное целое число.
+ *
+ * @param text Исходная строка.
+ * @param[out] value Переменная для сохранения результата.
+ * @return true, если строка целиком содержит корректное положительное число.
+ */
+bool parsePositiveInt(std::string_view text, int& value) {
+    if (text.empty()) {
+        return false;
+    }
+
+    int parsedValue = 0;
+
+    const auto result = std::from_chars(
+        text.data(),
+        text.data() + text.size(),
+        parsedValue
+    );
+
+    if (result.ec != std::errc{} ||
+        result.ptr != text.data() + text.size() ||
+        parsedValue <= 0) {
+        return false;
+    }
+
+    value = parsedValue;
+    return true;
+}
+
+/**
+ * @brief Выводит справку по использованию программы.
+ *
+ * @param executable Имя исполняемого файла.
+ */
+void printUsage(const char* executable) {
+    std::cout
+    << "\nCUDA Matrix Multiplication Benchmark\n\n"
+    << "Usage:\n"
+    << " " << executable << "\n"
+    << " Full benchmark over MATRIX_SIZES, default block size (" << TILE_SIZE << ").\n\n"
+    << " " << executable << " N [BLOCK_SIZE]\n"
+    << " Single run for matrix size N.\n\n"
+    << " " << executable << " all [BLOCK_SIZE]\n"
+    << " Full benchmark over MATRIX_SIZES.\n\n"
+    << " " << executable << " --list-sizes\n"
+    << " Print MATRIX_SIZES (used by benchmark scripts).\n\n"
+    << " " << executable << " --help\n"
+    << " Show this help message.\n\n"
+    << "Constraints:\n"
+    << " 1 <= N <= " << MAX_SINGLE_MATRIX_SIZE << "\n"
+    << " BLOCK_SIZE in {2, 4, 8, 16, 32}, default " << TILE_SIZE << ".\n\n"
+    << "Examples:\n"
+    << " " << executable << " 2048 16\n"
+    << " " << executable << " all 32\n\n"
+    << "Environment:\n"
+    << " LAB_CPU_MAX_N           largest N for CPU baseline (default "
+    << DEFAULT_CPU_BASELINE_MAX_N << ", 0 = skip)\n"
+    << " LAB_CPU_PCORE_CPU, LAB_CPU_PCORE_CLOCK_GHZ,\n"
+    << " LAB_CPU_PCORE_FP32_FLOPS_PER_CYCLE, LAB_CPU_PCORE_FP64_FLOPS_PER_CYCLE\n"
+    << " LAB_CPU_ECORE_*         same overrides for E-cores\n"
+    << " LAB_GPU_CLOCK_MHZ, LAB_GPU_FP32_PER_SM, LAB_GPU_FP64_PER_SM\n\n"
+    << "Exit codes: 0 - OK, 1 - fatal error, 2 - some cases failed.\n";
+}
+
+/**
+ * @brief Разбирает аргументы командной строки.
+ *
+ * @param argc Количество аргументов.
+ * @param argv Массив аргументов.
+ * @param[out] matrixSizes Набор размеров матриц для запуска.
+ * @param[out] singleRun Признак одиночного режима.
+ * @param[out] blockSize Выбранный размер CUDA-блока.
+ * @return true, если аргументы корректны и запуск можно продолжать.
+ */
+bool parseArguments(
+    int argc,
+    char** argv,
+    std::vector<int>& matrixSizes,
+    bool& singleRun,
+    int& blockSize
+) {
+    singleRun = false;
+    blockSize = TILE_SIZE;
+    matrixSizes.assign(
+        std::begin(MATRIX_SIZES),
+        std::end(MATRIX_SIZES)
+    );
+
+    if (argc == 1) {
+        return true;
+    }
+
+    const std::string_view first = argv[1];
+
+    if (argc == 2 && (first == "--help" || first == "-h")) {
+        printUsage(argv[0]);
+        return false;
+    }
+
+    if (argc > 3) {
+        std::cerr << "Error: invalid number of arguments.\n";
+        printUsage(argv[0]);
+        return false;
+    }
+
+    if (first != "all") {
+        int N = 0;
+
+        if (!parsePositiveInt(first, N)) {
+            std::cerr << "Error: N must be a positive integer or 'all'.\n";
+            printUsage(argv[0]);
+            return false;
+        }
+
+        if (N > MAX_SINGLE_MATRIX_SIZE) {
+            std::cerr << "Error: N must not exceed "
+                    << MAX_SINGLE_MATRIX_SIZE << ".\n";
+            return false;
+        }
+
+        singleRun = true;
+        matrixSizes.assign(1, N);
+    }
+
+    if (argc == 3) {
+        int requested = 0;
+
+        if (!parsePositiveInt(argv[2], requested) ||
+            !isSupportedBlockSize(requested)) {
+            std::cerr << "Error: BLOCK_SIZE must be one of 2, 4, 8, 16, 32.\n";
+            return false;
+        }
+
+        blockSize = requested;
+    }
+
+    return true;
+}
+
+/**
+ * @brief Предел N для CPU-замера с учётом LAB_CPU_MAX_N.
+ * @return Максимальный N; 0 — CPU-замер отключён.
+ * @throws std::invalid_argument при некорректном значении переменной.
+ */
+int cpuBaselineMaxN() {
+    const char* text = std::getenv("LAB_CPU_MAX_N");
+    if (text == nullptr || *text == '\0') {
+        return DEFAULT_CPU_BASELINE_MAX_N;
+    }
+    if (std::string_view(text) == "0") {
+        return 0;
+    }
+    int value = 0;
+    if (!parsePositiveInt(text, value)) {
+        throw std::invalid_argument(
+            std::string("LAB_CPU_MAX_N must be a non-negative integer, got ") + text);
+    }
+    return value;
+}
+
+/**
+ * @brief Печатает значение метрики или N/A.
+ * @param label Подпись перед значением.
+ * @param value Значение метрики (<= 0 считается неопределённым).
+ * @param unit Единица измерения, добавляемая к значению.
+ */
+void printMetric(const char* label, double value, const char* unit) {
+    std::cout << label;
+    if (value > 0.0) {
+        std::cout << value << unit;
+    } else {
+        std::cout << "N/A";
+    }
+}
+
+/**
+ * @brief Выполняет прогрев и измерения одного случая.
+ *
+ * @details NUM_WARMUP прогревочных запусков не включаются в статистику;
+ *          далее NUM_REPEATS измерений, по которым считаются медианы
+ *          стадий и минимум Total. Корректность проверяется после
+ *          последнего измерительного запуска: полным сравнением
+ *          с CPU-эталоном (если он есть) либо verifySampled.
+ *          Ошибка не прерывает программу, а записывается в result.status
+ *          (OUT_OF_MEMORY / ERROR / VERIFY_FAILED).
+ *
+ * @param algorithm Алгоритм умножения.
+ * @param strategy Стратегия памяти.
+ * @param A Входная матрица A.
+ * @param B Входная матрица B.
+ * @param[out] C Буфер результата (обнуляется перед каждым запуском).
+ * @param reference CPU-эталон; пустой — использовать verifySampled.
+ * @param N Размер матриц.
+ * @param[out] result Заполняемая структура результата.
+ * @return false, если после ошибки GPU-контекст непригоден для работы.
+ */
+bool measureCase(
+    Algorithm algorithm,
+    MemoryStrategy strategy,
+    const std::vector<BASE_TYPE>& A,
+    const std::vector<BASE_TYPE>& B,
+    std::vector<BASE_TYPE>& C,
+    const std::vector<BASE_TYPE>& reference,
+    int N,
+    BenchmarkResult& result
+) {
+    try {
+        std::vector<double> h2d, kernel, d2h, total;
+
+        // Прогревочные запуски не включаются в статистику.
+        for (int repeat = 0; repeat < NUM_WARMUP + NUM_REPEATS; ++repeat) {
+            std::fill(C.begin(), C.end(), BASE_TYPE{0});
+
+            const Timing current =
+                runOneCase(algorithm, strategy, A, B, C, N);
+
+            if (repeat < NUM_WARMUP) {
+                continue;
+            }
+            h2d.push_back(current.h2d);
+            kernel.push_back(current.kernel);
+            d2h.push_back(current.d2h);
+            total.push_back(current.total);
+        }
+
+        result.h2dMedian = median(h2d);
+        result.kernelMedian = median(kernel);
+        result.d2hMedian = median(d2h);
+        result.totalMedian = median(total);
+        result.totalMin = minimum(total);
+
+        // Проверка результата после последнего измерительного запуска.
+        result.verified = reference.empty()
+            ? verifySampled(C, A, B, N)
+            : verifyResult(C, reference, N);
+        result.status = result.verified ? "OK" : "VERIFY_FAILED";
+        return true;
+    }
+    catch (const CudaError& error) {
+        result.status = error.outOfMemory() ? "OUT_OF_MEMORY" : "ERROR";
+        result.error = error.what();
+    }
+    catch (const std::bad_alloc&) {
+        result.status = "OUT_OF_MEMORY";
+        result.error = "Host memory allocation failed";
+    }
+    catch (const std::exception& error) {
+        result.status = "ERROR";
+        result.error = error.what();
+    }
+
+    // Сбрасываем "липкую" ошибку и проверяем, жив ли контекст. После
+    // таймаута ядра (TDR) или обращения по неверному адресу он не восстановим.
+    cudaGetLastError();
+    return cudaDeviceSynchronize() == cudaSuccess;
+}
+
+} // namespace
+
+/**
+ * @brief Точка входа лабораторной работы №3.
+ *
+ * @details Выполняет серию экспериментов по сравнению алгоритмов
+ *          умножения квадратных матриц и стратегий передачи данных
+ *          между оперативной памятью CPU и памятью GPU.
+ *
+ *          Поддерживает полный бенчмарк и одиночный запуск с заданным N.
+ *
+ *          Для каждого размера матриц:
+ *          1. Создаёт и инициализирует входные матрицы A и B.
+ *          2. Вычисляет эталонный результат на CPU для небольших матриц.
+ *          3. Выполняет прогревочные и измерительные запуски алгоритмов.
+ *          4. Проверяет вычисленный результат.
+ *          5. Вычисляет медианное и минимальное время выполнения.
+ *          6. Сохраняет результаты экспериментов в CSV-файл.
+ *
+ *          Для N > 1024 полный CPU-эталон не вычисляется: используется
+ *          verifySampled (выборочные элементы и полные строки на границах
+ *          чанков стримов).
+ *
+ * @param argc Количество аргументов командной строки.
+ * @param argv Аргументы командной строки.
+ * @return 0 при успешном завершении; 1 при фатальной ошибке;
+ *         2, если часть случаев не выполнена или не прошла проверку.
+ */
+int main(int argc, char** argv) try {
+#ifdef _WIN32
+    SetConsoleOutputCP(CP_UTF8);
+#endif
+
+    if (argc == 2 && std::string_view(argv[1]) == "--list-sizes") {
+        for (int size : MATRIX_SIZES) {
+            std::cout << size << '\n';
+        }
+        return EXIT_SUCCESS;
+    }
+
+    std::vector<int> matrixSizes;
+    bool singleRun = false;
+    int blockSize = TILE_SIZE;
+
+    if (!parseArguments(argc, argv, matrixSizes, singleRun, blockSize)) {
+        return (argc == 2 &&
+                (std::string_view(argv[1]) == "--help" ||
+                 std::string_view(argv[1]) == "-h"))
+            ? EXIT_SUCCESS
+            : EXIT_FATAL;
+    }
+    setBlockSize(blockSize);
+    const int cpuMaxN = cpuBaselineMaxN();
+    std::srand(42);
+
+    std::cout << std::fixed << std::setprecision(6);
+    std::cout << (singleRun ? "\n[SINGLE-RUN MODE]\n"
+                            : "\n[FULL BENCHMARK MODE]\n");
+
+    int deviceCount = 0;
+    CUDA_CHECK(cudaGetDeviceCount(&deviceCount));
+    if (deviceCount == 0) {
+        std::cerr << "Fatal: no CUDA devices found\n";
+        return EXIT_FATAL;
+    }
+
+    printGPUInfo();
+    const GPUInfo gpuInfo = getGPUInfo();
+    const bool isFloat = std::is_same_v<BASE_TYPE, float>;
+    const double gpuPeak = isFloat ? gpuInfo.gpu.peakFP32TFLOPS
+                                   : gpuInfo.gpu.peakFP64TFLOPS;
+
+    // if (gpuInfo.cpu.pCore.cpuId < 0 ||
+    //     gpuInfo.cpu.pCore.peakFP32GFLOPS <= 0.0 ||
+    //     gpuInfo.cpu.pCore.peakFP64GFLOPS <= 0.0) {
+    //     std::cerr
+    //         << "Fatal: P-core CPU peak is unavailable. "
+    //         << "Check CPU topology and LAB_CPU_PCORE_* settings.\n";
+    //     return EXIT_FATAL;
+    // }
+    const bool cpuPcorePeakAvailable =
+        gpuInfo.cpu.pCore.cpuId >= 0 &&
+        gpuInfo.cpu.pCore.peakFP32GFLOPS > 0.0 &&
+        gpuInfo.cpu.pCore.peakFP64GFLOPS > 0.0;
+
+    if (!cpuPcorePeakAvailable) {
+        std::cerr
+            << "Warning: P-core CPU peak is unavailable. "
+            << "CPU theoretical peak metrics will be reported as N/A.\n";
+    }
+
+    std::cout << "========== THEORETICAL PEAK (" << kPrecisionName << ") ==========\n"
+              << "CUDA devices visible: " << deviceCount << " (used: 1)\n"
+              << "GPU: 2 x " << gpuInfo.gpu.clockMHz << " MHz x "
+              << gpuInfo.gpu.smCount << " SM x "
+              << (isFloat ? gpuInfo.gpu.fp32PerSM : gpuInfo.gpu.fp64PerSM)
+              << " cores/SM";
+    printMetric(" = ", gpuPeak, " TFLOPS\n");
+    if (!(gpuPeak > 0.0)) {
+        std::cout << " (unknown architecture: set LAB_GPU_FP32_PER_SM / "
+                     "LAB_GPU_FP64_PER_SM)\n";
+    }
+    const auto printCpuCore = [](const char* name,
+                                const CpuCorePeak& core) {
+        std::cout << name << ":\n";
+
+        std::cout << "  CPU id: " << core.cpuId << '\n';
+        std::cout << "  Physical cores: " << core.coreCount << '\n';
+        std::cout << "  Reported clock: " << core.clockGHz
+          << " GHz (" << core.clockSource << ")\n";
+
+        std::cout << "  FP32: "
+                << core.fp32FlopsPerCycle << " FLOP/cycle";
+        printMetric(" -> ", core.peakFP32GFLOPS, " GFLOPS per core\n");
+
+        std::cout << "  FP64: "
+                << core.fp64FlopsPerCycle << " FLOP/cycle";
+        printMetric(" -> ", core.peakFP64GFLOPS, " GFLOPS per core\n");
+
+        printMetric("  Aggregate FP32: ",
+                    core.aggregateFP32GFLOPS, " GFLOPS\n");
+
+        printMetric("  Aggregate FP64: ",
+                    core.aggregateFP64GFLOPS, " GFLOPS\n");
+    };
+
+    std::cout << "\nCPU theoretical peak:\n";
+
+#ifdef _WIN32
+
+    // Windows: однородная топология CPU.
+    if (cpuPcorePeakAvailable) {
+        printCpuCore("CPU cores", gpuInfo.cpu.pCore);
+    } else {
+        std::cout << "CPU cores: N/A (topology not detected)\n";
+    }
+
+#elif defined(__linux__)
+
+    // Linux: раздельное отображение P-core и E-core.
+    if (cpuPcorePeakAvailable) {
+        printCpuCore("P-cores", gpuInfo.cpu.pCore);
+    } else {
+        std::cout << "P-cores: N/A (topology not detected)\n";
+    }
+
+    if (gpuInfo.cpu.eCore.cpuId >= 0) {
+        printCpuCore("E-cores", gpuInfo.cpu.eCore);
+    } else {
+        std::cout << "E-cores: N/A (topology not detected)\n";
+    }
+
+#endif
+
+#ifdef _WIN32
+    // Однородная топология Windows CPU: E-cores не предусмотрены.
+#elif defined(__linux__)
+    if (!gpuInfo.cpu.hybridTopologyDetected) {
+        std::cout
+            << "  Warning: hybrid CPU topology was not detected; "
+            << "E-core peak is unavailable.\n";
+    }
+#endif
+    std::cout << "\n\nBlock size: " << getBlockSize() << " x " << getBlockSize() << '\n';
+
+    // Алгоритмы умножения матриц, участвующие в сравнении.
+    const std::vector<Algorithm> algorithms = {
+        Algorithm::Naive,
+        Algorithm::StaticTiled,
+        Algorithm::DynamicTiled,
+        Algorithm::cuBLAS
+    };
+
+    // Базовые стратегии размещения памяти и потоковой передачи данных.
+    std::vector<MemoryStrategy> strategies = {
+        MemoryStrategy::Pageable,
+        MemoryStrategy::Pinned,
+        MemoryStrategy::PageableStreams,
+        MemoryStrategy::PinnedStreams
+    };
+
+    // Unified Memory включается с учётом платформы и возможностей GPU.
+#ifdef __linux__
+    if (isUnifiedPrefetchSupported()) {
+        strategies.push_back(MemoryStrategy::UnifiedPrefetch);
+    } else {
+        std::cout
+            << "Skipping Unified Prefetch: "
+            << "GPU does not support concurrent managed access.\n";
+    }
+    strategies.push_back(MemoryStrategy::UnifiedManaged);
+#elif defined(_WIN32)
+    strategies.push_back(MemoryStrategy::UnifiedManaged);
+
+    std::cout
+        << "Note: Windows Unified Memory has limited support "
+        << "(concurrentManagedAccess = 0). "
+        << "Performance may be significantly lower.\n";
+#endif
+
+    // Раздельные файлы для полного и одиночного режимов.
+    const std::string csvFileName =
+        std::string(singleRun ? "cuda_lab3_single" : "cuda_lab3") +
+        (isFloat ? "_f32" : "_f64") +
+        "_b" + std::to_string(getBlockSize()) +
+        (singleRun ? "_N" + std::to_string(matrixSizes.front()) : "") +
+        ".csv";
+
+    std::ofstream csv(csvFileName, std::ios::out | std::ios::trunc);
+
+    if (!csv.is_open()) {
+        std::cerr << "Cannot open CSV file: " << csvFileName << '\n';
+        return EXIT_FATAL;
+    }
+
+    writeCSVHeader(csv);
+
+    int failedCases = 0;
+
+    for (int N : matrixSizes) {
+        std::cout << "\n====================================\n";
+        std::cout << "MATRIX SIZE: " << N << " x " << N << '\n';
+        std::cout << "====================================\n";
+
+        // Pinned-буферы освобождаются при любом выходе из итерации
+        // (до выделения матриц следующего N и до уничтожения CUDA-контекста).
+        struct PinnedRelease {
+            ~PinnedRelease() { releasePinnedHost(); }
+        } pinnedRelease;
+
+        // Ошибка подготовки одного размера не отменяет остальные.
+        std::vector<BASE_TYPE> A, B, C, C_reference;
+        double cpuBaselineMs = 0.0;
+
+        try {
+            const std::size_t matrixElements =
+                static_cast<std::size_t>(N) * static_cast<std::size_t>(N);
+            A.resize(matrixElements);
+            B.resize(matrixElements);
+            C.resize(matrixElements);
+
+            initMatrix(A, N);
+            initMatrix(B, N);
+
+            // Полный CPU-эталон вычисляется только для небольших матриц.
+            if (N <= 1024) {
+                std::cout << "Computing CPU reference...\n";
+                computeCPU(A, B, C_reference, N);
+            } else {
+                std::cout
+                    << "CPU full reference skipped (N > 1024).\n"
+                    << "Independent sampled CPU verification will be used.\n";
+            }
+
+            if (N <= cpuMaxN) {
+                std::cout << "\nBenchmarking CPU baseline...\n";
+                std::vector<BASE_TYPE> C_cpu;
+                cpuBaselineMs = benchmarkCPU(A, B, C_cpu, N, gpuInfo.cpu.pCore.cpuId);
+                std::cout << "CPU baseline: " << cpuBaselineMs << " ms\n";
+            } else {
+                std::cout << "CPU baseline skipped (N > " << cpuMaxN
+                          << ", see LAB_CPU_MAX_N).\n";
+            }
+        }
+        catch (const std::bad_alloc&) {
+            std::cerr << "Error: not enough host memory for N = " << N
+                      << ", size skipped\n";
+            ++failedCases;
+            continue;
+        }
+
+        // Pinned host-буферы: разовая подготовка вне замеров (как и
+        // заполнение std::vector для Pageable). При неудаче стратегии
+        // Pinned / Pinned Streams получат статус ERROR, остальные выполнятся.
+        try {
+            const double pinnedPrepMs = preparePinnedHost(A, B, N);
+            std::cout << "Pinned host buffers (3 x N^2, one-time "
+                      << "cudaMallocHost + fill): " << pinnedPrepMs << " ms\n";
+        }
+        catch (const std::exception& error) {
+            std::cerr << "Warning: cannot prepare pinned host buffers for N = "
+                      << N << ": " << error.what() << '\n';
+            releasePinnedHost();
+            cudaGetLastError();
+        }
+
+        // Для SpeedupPageable нужны результаты всех стратегий одного N.
+        std::vector<BenchmarkResult> allResults;
+
+        for (MemoryStrategy strategy : strategies) {
+            std::cout << "\nMemory strategy: "
+                      << strategyName(strategy) << '\n';
+
+            std::vector<BenchmarkResult> strategyResults;
+            bool contextAlive = true;
+
+            for (Algorithm algorithm : algorithms) {
+                if (algorithm == Algorithm::cuBLAS && blockSize != TILE_SIZE) {
+                    std::cout
+                        << "  Algorithm: cuBLAS ... SKIPPED "
+                        << "(block-size independent; measured at TILE_SIZE = "
+                        << TILE_SIZE << ")\n";
+                    continue;
+                }
+                std::cout << "  Algorithm: " << algorithmName(algorithm)
+                          << " ... " << std::flush;
+
+                BenchmarkResult result;
+                result.N = N;
+                result.blockSize = algorithm == Algorithm::cuBLAS ? 0 : getBlockSize();
+                result.precision = kPrecisionName;
+                result.strategy = strategyName(strategy);
+                result.algorithm = algorithmName(algorithm);
+                result.cpuMs = cpuBaselineMs;
+
+                // Решётка блоков; cuBLAS выбирает конфигурацию сам.
+                if (algorithm != Algorithm::cuBLAS) {
+                    const bool streaming =
+                        strategy == MemoryStrategy::PageableStreams ||
+                        strategy == MemoryStrategy::PinnedStreams;
+                    const int parts = streaming ? std::min(NUM_STREAMS, N) : 1;
+                    const int rows = (N + parts - 1) / parts;
+                    result.gridX = (N + blockSize - 1) / blockSize;
+                    result.gridY = (rows + blockSize - 1) / blockSize;
+                }
+
+                contextAlive = measureCase(
+                    algorithm, strategy, A, B, C, C_reference, N, result);
+
+                if (result.status == "OK" || result.status == "VERIFY_FAILED") {
+                    std::cout
+                        << (result.verified ? "OK" : "FAILED")
+                        << " | H2D: " << result.h2dMedian
+                        << " ms | Kernel: " << result.kernelMedian
+                        << " ms | D2H: " << result.d2hMedian
+                        << " ms | Total: " << result.totalMedian
+                        << " ms\n";
+                } else {
+                    std::cout << result.status << '\n';
+                    std::cerr << "    " << result.error << '\n';
+                }
+                if (result.status != "OK") {
+                    ++failedCases;
+                }
+
+                strategyResults.push_back(result);
+                if (!contextAlive) {
+                    break;
+                }
+            }
+
+            allResults.insert(
+                allResults.end(), strategyResults.begin(), strategyResults.end());
+
+            if (!contextAlive) {
+                // Сохраняем уже завершённые случаи текущего N, даже если
+                // CUDA-контекст стал непригоден до окончания всех стратегий.
+                calculateBenchmarkMetrics(allResults, gpuInfo);
+                for (const BenchmarkResult& partialResult : allResults) {
+                    writeCSVRow(csv, partialResult, gpuInfo);
+                }
+                std::cerr << "Fatal: GPU context is no longer usable. "
+                             "Partial results saved to " << csvFileName << '\n';
+                return EXIT_FATAL;
+            }
+        }
+
+        // Теперь доступны и строки Pageable, и строки остальных стратегий.
+        calculateBenchmarkMetrics(allResults, gpuInfo);
+
+        for (const BenchmarkResult& result : allResults) {
+            writeCSVRow(csv, result, gpuInfo);
+
+            std::cout << "\n  [" << result.strategy << " | "
+                      << result.algorithm << "] " << result.status << '\n';
+            printMetric("    Kernel: ", result.gflopsKernel, " GFLOPS");
+            printMetric(" | of GPU peak: ", result.peakUtilizationKernelPct, "%");
+            printMetric("\n    Total: ", result.gflopsTotal, " GFLOPS");
+            printMetric(" | of GPU peak: ", result.peakUtilizationTotalPct, "%");
+            printMetric("\n    CPU: ", result.cpuGflops, " GFLOPS");
+#ifdef _WIN32
+            printMetric(" | of 1 CPU core peak: ",
+                        result.cpuPcorePeakUtilizationPct, "%");
+#else
+            printMetric(" | of 1 P-core peak: ",
+                        result.cpuPcorePeakUtilizationPct, "%");
+#endif
+            printMetric("\n    CPU speedup (Kernel): ", result.speedupCPUKernel, "x");
+            printMetric(" | (Total): ", result.speedupCPUTotal, "x");
+            printMetric("\n    Naive speedup (Kernel): ", result.speedupNaiveKernel, "x");
+            printMetric(" | (Total): ", result.speedupNaiveTotal, "x");
+            printMetric("\n    Pageable speedup (Kernel): ", result.speedupPageableKernel, "x");
+            printMetric(" | (Total): ", result.speedupPageableTotal, "x");
+            std::cout << '\n';
+        }
+    }
+
+    csv.close();
+    if (csv.fail()) {
+        std::cerr << "Error: cannot finalize " << csvFileName << '\n';
+        return EXIT_FATAL;
+    }
+
+    std::cout << "\n====================================\n";
+    std::cout << "BENCHMARK FINISHED\n";
+    std::cout << "Results saved to " << csvFileName << '\n';
+    if (failedCases > 0) {
+        std::cout << "Failed cases: " << failedCases
+                  << " (see Status column)\n";
+    }
+    std::cout << "====================================\n";
+
+    return failedCases == 0 ? EXIT_SUCCESS : EXIT_PARTIAL;
+}
+catch (const std::exception& error) {
+    std::cerr << "Fatal: " << error.what() << '\n';
+    return EXIT_FATAL;
+}
+

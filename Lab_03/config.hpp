@@ -67,6 +67,17 @@ static_assert(
 inline constexpr int NUM_STREAMS = 4;
 
 /**
+ * @brief Порядок постановки операций в потоковых стратегиях.
+ *
+ * @details true — breadth-first: сначала H2D всех чанков, затем все ядра,
+ *          затем все D2H. false — depth-first: для каждого stream подряд
+ *          H2D -> ядро -> D2H. На Linux с Hyper-Q оба порядка обычно
+ *          равноценны; на Windows (WDDM) depth-first заставляет H2D
+ *          следующего чанка ждать ядро предыдущего.
+ */
+inline constexpr bool STREAMS_BREADTH_FIRST = true;
+
+/**
  * @brief Количество повторных измерений каждого тестового случая.
  */
 inline constexpr int NUM_REPEATS = 5;

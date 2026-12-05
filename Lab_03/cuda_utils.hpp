@@ -162,6 +162,9 @@ public:
     /** @return Сырой указатель на буфер (nullptr, если не выделен). */
     T* get() const noexcept { return ptr_; }
 
+    /** @brief Досрочно освобождает буфер (без исключений). */
+    void reset() noexcept { release(); }
+
 private:
     /**
      * @brief Освобождает буфер соответствующей функцией CUDA.

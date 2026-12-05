@@ -541,6 +541,12 @@ int main(int argc, char** argv) try {
         std::cout << "MATRIX SIZE: " << N << " x " << N << '\n';
         std::cout << "====================================\n";
 
+        // Pinned-буферы освобождаются при любом выходе из итерации
+        // (до выделения матриц следующего N и до уничтожения CUDA-контекста).
+        struct PinnedRelease {
+            ~PinnedRelease() { releasePinnedHost(); }
+        } pinnedRelease;
+
         // Ошибка подготовки одного размера не отменяет остальные.
         std::vector<BASE_TYPE> A, B, C, C_reference;
         double cpuBaselineMs = 0.0;
@@ -580,6 +586,21 @@ int main(int argc, char** argv) try {
                       << ", size skipped\n";
             ++failedCases;
             continue;
+        }
+
+        // Pinned host-буферы: разовая подготовка вне замеров (как и
+        // заполнение std::vector для Pageable). При неудаче стратегии
+        // Pinned / Pinned Streams получат статус ERROR, остальные выполнятся.
+        try {
+            const double pinnedPrepMs = preparePinnedHost(A, B, N);
+            std::cout << "Pinned host buffers (3 x N^2, one-time "
+                      << "cudaMallocHost + fill): " << pinnedPrepMs << " ms\n";
+        }
+        catch (const std::exception& error) {
+            std::cerr << "Warning: cannot prepare pinned host buffers for N = "
+                      << N << ": " << error.what() << '\n';
+            releasePinnedHost();
+            cudaGetLastError();
         }
 
         // Для SpeedupPageable нужны результаты всех стратегий одного N.
