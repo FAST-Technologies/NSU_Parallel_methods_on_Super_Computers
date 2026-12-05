@@ -31,6 +31,8 @@
 
 #pragma once
 
+#include <string>
+
 /** @brief Исходные данные и пик GPU для выбранной точности. */
 struct GpuPeak {
     int smCount = 0;          ///< Число потоковых мультипроцессоров (SM).
@@ -48,6 +50,7 @@ struct GpuPeak {
  */
 struct CpuCorePeak {
     int coreCount = 0; ///< Число физических ядер данного типа (SMT не удваивает).
+    std::string clockSource = "unknown";
 
     /// Логический CPU, на который закрепляется однопоточный benchmark; -1 — неизвестен.
     int cpuId = -1;

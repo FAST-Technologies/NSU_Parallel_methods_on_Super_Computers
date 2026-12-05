@@ -1,0 +1,37 @@
+Batch ID: 20261205T155716.195749044_e4ccc6afc5
+UTC start: 20261205T155716.195749044
+Hostname: rcws-gpu02.cloud.nstu.ru
+Script directory: /home/yamshchikov/ML_practice/Torchvision_core_project/NSU_Parallel_methods_on_Super_Computers/Lab_03
+
+Precision builds:
+  float: build-float, MATRIX_USE_DOUBLE=OFF
+  double: build-double, MATRIX_USE_DOUBLE=ON
+
+Matrix sizes: 256
+Block sizes: 16
+SKIP_BUILD: 0
+CMAKE_ARGS: default
+
+NUM_WARMUP and NUM_REPEATS:
+  See config.hpp in the source tree.
+
+Git commit:
+34839d1597acd10648da1c5718314873d6083eea
+
+Git status:
+ M ../.gitignore
+ M main.cu
+ M peak.cu
+ M peak.hpp
+?? results/batch_20261205T152337.006570923_1fbb3c505c/
+?? results/batch_20261205T152755.257940127_4714c41c66/
+?? results/batch_20261205T154515.002659048_9333d1e21b/
+?? results/batch_20261205T155716.195749044_e4ccc6afc5/
+
+Source file checksums:
+b5d6c51c65d0bb7bd575e8d6bab95533f574f2ae760bd8f071a937c58559ccdc  /home/yamshchikov/ML_practice/Torchvision_core_project/NSU_Parallel_methods_on_Super_Computers/Lab_03/benchmark.sh
+a5a9cad07b759d48b2ad6829cf7226606ce7c7fb3ed58aee813e75fdf19d7836  /home/yamshchikov/ML_practice/Torchvision_core_project/NSU_Parallel_methods_on_Super_Computers/Lab_03/config.hpp
+8de82dde012199dbc7cac013d2dba1d9f5b3acc1ed8aed5195da78290fafdbe6  /home/yamshchikov/ML_practice/Torchvision_core_project/NSU_Parallel_methods_on_Super_Computers/Lab_03/main.cu
+10bffac50dfa8c07b2f4f62b7f416c867f58c852351d4674d123626b532272eb  /home/yamshchikov/ML_practice/Torchvision_core_project/NSU_Parallel_methods_on_Super_Computers/Lab_03/benchmark.cu
+bbd7eb63071daf63a36669c1e1171688e65221f63558594d4b09dcc532058875  /home/yamshchikov/ML_practice/Torchvision_core_project/NSU_Parallel_methods_on_Super_Computers/Lab_03/peak.cu
+bf2788f24d4d51e7b2a75c9ab27b5df18828acf2a5df1e339da900878ba0cc22  /home/yamshchikov/ML_practice/Torchvision_core_project/NSU_Parallel_methods_on_Super_Computers/Lab_03/peak.hpp

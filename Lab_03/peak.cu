@@ -29,6 +29,7 @@
 #include <set>
 #include <utility>
 #include <cstring>
+#include <sstream>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -113,47 +114,36 @@ void coresPerSM(int major, int minor, int& fp32, int& fp64)
     else if (major == 12 && minor == 0) { fp32 = 128; fp64 = 2; }      // Blackwell
 }
 
+#ifdef _WIN32
+
 /**
- * @brief Максимальная (Linux) или базовая (Windows) частота CPU в ГГц.
+ * @brief Сообщаемая базовая частота CPU в ГГц из Windows Registry.
  *
  * @return Частота в ГГц; 0.0, если определить не удалось.
  *
- * @note В текущей версии не вызывается: оставлена как резервный источник
- *       частоты. Основной путь — readCpuMaxClockGHz() по конкретному cpuId.
- *       Windows: базовая частота из реестра (~MHz). Linux: cpuinfo_max_freq,
- *       затем /proc/cpuinfo (WSL и часть виртуальных машин).
+ * @note Значение Registry "~MHz" не является гарантированной
+ *       максимальной Boost-частотой.
  */
 double cpuClockGHz()
 {
-#ifdef _WIN32
     DWORD mhz = 0;
     DWORD size = sizeof(mhz);
-    if (RegGetValueA(HKEY_LOCAL_MACHINE,
-                     "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
-                     "~MHz", RRF_RT_REG_DWORD, nullptr, &mhz, &size) == ERROR_SUCCESS) {
+
+    if (RegGetValueA(
+            HKEY_LOCAL_MACHINE,
+            "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
+            "~MHz",
+            RRF_RT_REG_DWORD,
+            nullptr,
+            &mhz,
+            &size) == ERROR_SUCCESS) {
         return mhz / 1000.0;
     }
+
     return 0.0;
-#else
-    std::ifstream maxFreq("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq");
-    double khz = 0.0;
-    if (maxFreq >> khz) {
-        return khz / 1.0e6;
-    }
-    // WSL и часть виртуальных машин: доступна только текущая частота.
-    std::ifstream info("/proc/cpuinfo");
-    std::string line;
-    while (std::getline(info, line)) {
-        if (line.rfind("cpu MHz", 0) == 0) {
-            const auto colon = line.find(':');
-            if (colon != std::string::npos) {
-                return std::atof(line.c_str() + colon + 1) / 1000.0;
-            }
-        }
-    }
-    return 0.0;
-#endif
 }
+
+#endif
 
 
 /**
@@ -325,12 +315,57 @@ int cpuFp32FlopsPerCycle()
 
 #elif defined(__x86_64__) || defined(__i386__)
 
-    const bool fma = __builtin_cpu_supports("fma");
-    const bool avx = __builtin_cpu_supports("avx");
-    const bool avx2 = __builtin_cpu_supports("avx2");
-    const bool avx512 = __builtin_cpu_supports("avx512f");
+    unsigned int eax = 0;
+    unsigned int ebx = 0;
+    unsigned int ecx = 0;
+    unsigned int edx = 0;
 
-    const bool avx512StateEnabled = avx512;
+    if (!__get_cpuid(1, &eax, &ebx, &ecx, &edx)) {
+        return 8;
+    }
+
+    const bool fma = (ecx & (1u << 12)) != 0;
+    const bool osxsave = (ecx & (1u << 27)) != 0;
+    const bool avx = (ecx & (1u << 28)) != 0;
+
+    if (!avx || !osxsave) {
+        return 8;
+    }
+
+    unsigned int xcr0Low = 0;
+    unsigned int xcr0High = 0;
+
+    // XGETBV(0): состояние регистров, разрешённое ОС.
+    asm volatile(
+        "xgetbv"
+        : "=a"(xcr0Low), "=d"(xcr0High)
+        : "c"(0)
+    );
+
+    const unsigned long long xcr0 =
+        (static_cast<unsigned long long>(xcr0High) << 32) |
+        xcr0Low;
+
+    const bool avxStateEnabled = (xcr0 & 0x6) == 0x6;
+
+    if (!avxStateEnabled) {
+        return 8;
+    }
+
+    unsigned int maxLeaf = __get_cpuid_max(0, nullptr);
+
+    bool avx2 = false;
+    bool avx512 = false;
+
+    if (maxLeaf >= 7) {
+        __get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx);
+
+        avx2 = (ebx & (1u << 5)) != 0;
+        avx512 = (ebx & (1u << 16)) != 0;
+    }
+
+    const bool avx512StateEnabled =
+        (xcr0 & 0xE6) == 0xE6;
 
 #else
     return 0;
@@ -429,25 +464,89 @@ int envCpuIdOr(const char* name, int fallback)
     return static_cast<int>(value);
 }
 
+
 #ifdef __linux__
 
 /**
- * @brief Максимальная частота указанного логического CPU из sysfs, ГГц.
+ * @brief Читает частоту указанного логического CPU в ГГц.
+ *
+ * @details Сначала используется cpuinfo_max_freq из sysfs.
+ *          Если файл недоступен, функция ищет cpu MHz именно
+ *          для указанного processor в /proc/cpuinfo.
  *
  * @param cpuId Номер логического CPU.
- * @return Частота в ГГц; 0.0, если файл недоступен.
+ *
+ * @return Максимальная частота из sysfs либо текущая частота
+ *         из /proc/cpuinfo; 0.0, если определить не удалось.
+ *
+ * @note Значение из /proc/cpuinfo — текущая, а не максимальная
+ *       частота. Она может меняться во время работы процессора.
  */
-double readCpuMaxClockGHz(int cpuId)
+double readCpuClockGHz(int cpuId, std::string& source)
 {
+    source = "unknown";
+    if (cpuId < 0) {
+        return 0.0;
+    }
+
+    // 1. Предпочтительный источник: максимальная частота из sysfs.
     const std::string path =
         "/sys/devices/system/cpu/cpu" + std::to_string(cpuId) +
         "/cpufreq/cpuinfo_max_freq";
 
-    std::ifstream file(path);
+    std::ifstream maxFreqFile(path);
     double kHz = 0.0;
 
-    if (file >> kHz && kHz > 0.0) {
+    if (maxFreqFile >> kHz && kHz > 0.0) {
+        source = "sysfs cpuinfo_max_freq";
         return kHz / 1.0e6;
+    }
+
+    // 2. Резервный источник: текущая частота нужного CPU.
+    std::ifstream cpuInfoFile("/proc/cpuinfo");
+    if (!cpuInfoFile) {
+        return 0.0;
+    }
+
+    std::string line;
+    int currentProcessor = -1;
+
+    while (std::getline(cpuInfoFile, line)) {
+        const auto colon = line.find(':');
+        if (colon == std::string::npos) {
+            continue;
+        }
+
+        // Убираем пробелы вокруг имени поля.
+        const std::string key = line.substr(0, colon);
+        const auto keyBegin = key.find_first_not_of(" \\t");
+        if (keyBegin == std::string::npos) {
+            continue;
+        }
+
+        const auto keyEnd = key.find_last_not_of(" \\t");
+        const std::string field =
+            key.substr(keyBegin, keyEnd - keyBegin + 1);
+
+        const std::string value = line.substr(colon + 1);
+
+        if (field == "processor") {
+            try {
+                currentProcessor = std::stoi(value);
+            }
+            catch (const std::exception&) {
+                currentProcessor = -1;
+            }
+        }
+        else if (field == "cpu MHz" && currentProcessor == cpuId) {
+            std::istringstream valueStream(value);
+            double MHz = 0.0;
+
+            if (valueStream >> MHz && MHz > 0.0) {
+                source = "/proc/cpuinfo cpu MHz";
+                return MHz / 1000.0;
+            }
+        }
     }
 
     return 0.0;
@@ -622,6 +721,7 @@ CpuPeak detectWindowsCpuPeak()
 
     // По умолчанию выбираем первый обнаруженный логический CPU.
     // LAB_CPU_PCORE_CPU позволяет выбрать другой порядковый номер.
+    cpu.clockSource = "Windows Registry ~MHz";
     cpu.cpuId = envCpuIdOr(
         "LAB_CPU_PCORE_CPU",
         topology.logicalCpus.front().cpuId
@@ -694,7 +794,8 @@ struct CpuTopologyInfo {
     int coreType = 0;    ///< Тип ядра: 1 = Atom/E-core, 2 = Core/P-core, 0 = неизвестно.
     int packageId = 0;   ///< Номер физического сокета.
     int coreId = -1;     ///< Id физического ядра внутри сокета; -1 — не прочитан.
-    double clockGHz = 0.0; ///< Максимальная частота, ГГц (0 — неизвестна).
+    double clockGHz = 0.0; ///< Максимальная или текущая резервная частота, ГГц.
+    std::string clockSource = "unknown";
 };
 
 /**
@@ -818,7 +919,28 @@ int cpuFp32FlopsPerCycleOnCpu(int cpuId)
     }
 
     // CPUID теперь выполняется на выбранном логическом CPU.
-    const int result = cpuFp32FlopsPerCycle();
+    int result = 0;
+
+    const int coreType = readIntelCoreTypeOnCpu(cpuId);
+
+    if (coreType == 2) {
+        // Intel Core: P-core (Raptor Cove и аналогичные).
+        result = 32;
+    }
+    else if (coreType == 1) {
+        // Intel Atom: E-core (Gracemont).
+        result = 16;
+    }
+    else {
+        // Не гибридное Intel-ядро или другой производитель:
+        // используем общую модель SIMD/AMD.
+        result = cpuFp32FlopsPerCycle();
+    }
+
+    std::cerr
+    << "[CPU SIMD] cpuId=" << cpuId
+    << ", FP32 FLOP/cycle=" << result
+    << '\n';
 
     if (sched_setaffinity(0, sizeof(originalMask), &originalMask) != 0) {
         std::cerr
@@ -885,7 +1007,10 @@ std::vector<CpuTopologyInfo> readCpuTopology()
         readIntFile(topology / "physical_package_id", info.packageId);
         readIntFile(topology / "core_id", info.coreId);
 
-        info.clockGHz = readCpuMaxClockGHz(info.cpuId);
+        info.clockGHz = readCpuClockGHz(
+            info.cpuId,
+            info.clockSource
+        );
 
         // Если sysfs не предоставил тип, пробуем Intel CPUID leaf 0x1A.
         if (info.coreType == 0) {
@@ -903,8 +1028,9 @@ std::vector<CpuTopologyInfo> readCpuTopology()
  *
  * @details Физические ядра дедуплицируются по паре (packageId, coreId):
  *          SMT-двойники одного ядра считаются один раз. Для закрепления
- *          бенчмарка выбирается логический CPU с максимальной частотой
- *          (или значение из env). FP64 FLOP/такт по умолчанию оценивается
+ *          бенчмарка выбирается логический CPU с наибольшей доступной частотой
+ *          (из sysfs или, при его отсутствии, текущей частотой из
+ *          /proc/cpuinfo; либо значение из env). FP64 FLOP/такт по умолчанию оценивается
  *          как половина FP32 — это модельное предположение, а не
  *          аппаратное измерение.
  *
@@ -925,6 +1051,7 @@ CpuCorePeak detectLinuxCoreType(
     const char* fp64Env)
 {
     CpuCorePeak result;
+    std::string bestClockSource = "unknown";
 
     std::set<std::pair<int, int>> physicalCores;
 
@@ -945,14 +1072,25 @@ CpuCorePeak detectLinuxCoreType(
         if (bestCpu < 0 || cpu.clockGHz > bestClock) {
             bestClock = cpu.clockGHz;
             bestCpu = cpu.cpuId;
+            bestClockSource = cpu.clockSource;
         }
     }
 
     result.coreCount = static_cast<int>(physicalCores.size());
     result.cpuId = envCpuIdOr(cpuEnv, bestCpu);
-    result.clockGHz = envOr(clockEnv, readCpuMaxClockGHz(result.cpuId));
 
-    const int detectedFp32 = cpuFp32FlopsPerCycle();
+    const char* clockOverride = std::getenv(clockEnv);
+
+    if (clockOverride != nullptr && *clockOverride != '\0') {
+        result.clockGHz = envOr(clockEnv, bestClock);
+        result.clockSource = "environment";
+    }
+    else {
+        result.clockGHz = bestClock;
+        result.clockSource = bestClockSource;
+    }
+
+    const int detectedFp32 = cpuFp32FlopsPerCycleOnCpu(result.cpuId);
 
     result.fp32FlopsPerCycle =
         envIntOr(fp32Env, detectedFp32);

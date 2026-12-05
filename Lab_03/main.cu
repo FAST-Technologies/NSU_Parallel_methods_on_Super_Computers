@@ -425,7 +425,8 @@ int main(int argc, char** argv) try {
 
         std::cout << "  CPU id: " << core.cpuId << '\n';
         std::cout << "  Physical cores: " << core.coreCount << '\n';
-        std::cout << "  Reported clock: " << core.clockGHz << " GHz\n";
+        std::cout << "  Reported clock: " << core.clockGHz
+          << " GHz (" << core.clockSource << ")\n";
 
         std::cout << "  FP32: "
                 << core.fp32FlopsPerCycle << " FLOP/cycle";
