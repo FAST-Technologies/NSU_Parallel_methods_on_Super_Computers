@@ -574,14 +574,30 @@ Timing runFullMatrix(
             d_B = deviceB.get();
             d_C = deviceC.get();
 
-            const auto transferStart = Clock::now();
+            CudaEvent h2dStart;
+            CudaEvent h2dStop;
 
-            CUDA_CHECK(cudaMemcpy(d_A, h_A, matrixBytes, cudaMemcpyHostToDevice));
-            CUDA_CHECK(cudaMemcpy(d_B, h_B, matrixBytes, cudaMemcpyHostToDevice));
-            // Для pageable-памяти cudaMemcpy может вернуться до конца DMA.
-            CUDA_CHECK(cudaDeviceSynchronize());
+            CUDA_CHECK(cudaEventRecord(h2dStart.get()));
 
-            timing.h2d = elapsedMilliseconds(transferStart, Clock::now());
+            CUDA_CHECK(cudaMemcpy(
+                d_A,
+                h_A,
+                matrixBytes,
+                cudaMemcpyHostToDevice
+            ));
+
+            CUDA_CHECK(cudaMemcpy(
+                d_B,
+                h_B,
+                matrixBytes,
+                cudaMemcpyHostToDevice
+            ));
+
+            CUDA_CHECK(cudaEventRecord(h2dStop.get()));
+            CUDA_CHECK(cudaEventSynchronize(h2dStop.get()));
+
+            timing.h2d =
+                eventElapsed(h2dStart.get(), h2dStop.get());
         }
 
         CUDA_CHECK(cudaEventRecord(kernelStart.get()));
@@ -593,19 +609,42 @@ Timing runFullMatrix(
 
         timing.kernel = eventElapsed(kernelStart.get(), kernelStop.get());
 
-        const auto downloadStart = Clock::now();
-
         if (useManaged) {
+            const auto downloadStart = Clock::now();
+
             if (strategy == MemoryStrategy::UnifiedPrefetch) {
                 CUDA_CHECK(prefetchManaged(d_C, matrixBytes, true));
             }
+
             CUDA_CHECK(cudaDeviceSynchronize());
-            std::copy(d_C, d_C + matrixElements, C.begin());
-            timing.d2h = elapsedMilliseconds(downloadStart, Clock::now());
+
+            std::copy(
+                d_C,
+                d_C + matrixElements,
+                C.begin()
+            );
+
+            timing.d2h =
+                elapsedMilliseconds(downloadStart, Clock::now());
         }
         else {
-            CUDA_CHECK(cudaMemcpy(h_C, d_C, matrixBytes, cudaMemcpyDeviceToHost));
-            timing.d2h = elapsedMilliseconds(downloadStart, Clock::now());
+            CudaEvent d2hStart;
+            CudaEvent d2hStop;
+
+            CUDA_CHECK(cudaEventRecord(d2hStart.get()));
+
+            CUDA_CHECK(cudaMemcpy(
+                h_C,
+                d_C,
+                matrixBytes,
+                cudaMemcpyDeviceToHost
+            ));
+
+            CUDA_CHECK(cudaEventRecord(d2hStop.get()));
+            CUDA_CHECK(cudaEventSynchronize(d2hStop.get()));
+
+            timing.d2h =
+                eventElapsed(d2hStart.get(), d2hStop.get());
         }
     }
 
