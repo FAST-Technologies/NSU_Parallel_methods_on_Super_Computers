@@ -1335,46 +1335,51 @@ void calculateBenchmarkMetrics(
 
         result.speedupCPUKernel = ratio(result.cpuMs, result.kernelMedian);
         result.speedupCPUTotal = ratio(result.cpuMs, result.totalMedian);
-
-        if (result.strategy == "Pageable" || result.strategy == "Pinned") {
-            const double matrixBytes = n * n * sizeof(BASE_TYPE);
-            if (detail::isValidTime(result.h2dMedian)) {
-                result.h2dGBps =
-                    2.0 * matrixBytes / (result.h2dMedian * 1.0e6);
-            }
-            if (detail::isValidTime(result.d2hMedian)) {
-                result.d2hGBps =
-                    matrixBytes / (result.d2hMedian * 1.0e6);
-            }
+        const double matrixBytes = n * n * sizeof(BASE_TYPE);
+        if (detail::isValidTime(result.h2dMedian)) {
+            result.h2dGBps =
+                2.0 * matrixBytes / (result.h2dMedian * 1.0e6);
+        }
+        if (detail::isValidTime(result.d2hMedian)) {
+            result.d2hGBps =
+                matrixBytes / (result.d2hMedian * 1.0e6);
         }
     }
 
+    // Calculate speedup relative to the Pageable memory strategy.
     for (auto& result : results) {
-        if (!result.verified) {
+        if (!result.verified || result.status != "OK") {
             continue;
         }
 
-        for (const auto& naive : results) {
-            if (naive.algorithm != "Naive" || !naive.verified ||
-                naive.N != result.N || naive.blockSize != result.blockSize ||
-                naive.precision != result.precision ||
-                naive.strategy != result.strategy) {
+        for (const auto& pageable : results) {
+            if (pageable.strategy != "Pageable" ||
+                !pageable.verified ||
+                pageable.status != "OK" ||
+                pageable.N != result.N ||
+                pageable.blockSize != result.blockSize ||
+                pageable.precision != result.precision ||
+                pageable.algorithm != result.algorithm) {
                 continue;
             }
-            if (detail::isValidTime(naive.kernelMedian) &&
-                detail::isValidTime(result.kernelMedian)) {
-                result.speedupNaiveKernel =
-                    naive.kernelMedian / result.kernelMedian;
+
+            if (isValidTime(pageable.kernelMedian) &&
+                isValidTime(result.kernelMedian)) {
+                result.speedupPageableKernel =
+                    pageable.kernelMedian / result.kernelMedian;
             }
-            if (detail::isValidTime(naive.totalMedian) &&
-                detail::isValidTime(result.totalMedian)) {
-                result.speedupNaiveTotal =
-                    naive.totalMedian / result.totalMedian;
+
+            if (isValidTime(pageable.totalMedian) &&
+                isValidTime(result.totalMedian)) {
+                result.speedupPageableTotal =
+                    pageable.totalMedian / result.totalMedian;
             }
+
             break;
         }
     }
 
+    // Calculate speedup relative to the Naive algorithm.
     for (auto& result : results) {
         if (!result.verified || result.status != "OK") {
             continue;
@@ -1396,14 +1401,14 @@ void calculateBenchmarkMetrics(
                 continue;
             }
 
-            if (detail::isValidTime(naive.kernelMedian) &&
-                detail::isValidTime(result.kernelMedian)) {
+            if (isValidTime(naive.kernelMedian) &&
+                isValidTime(result.kernelMedian)) {
                 result.speedupNaiveKernel =
                     naive.kernelMedian / result.kernelMedian;
             }
 
-            if (detail::isValidTime(naive.totalMedian) &&
-                detail::isValidTime(result.totalMedian)) {
+            if (isValidTime(naive.totalMedian) &&
+                isValidTime(result.totalMedian)) {
                 result.speedupNaiveTotal =
                     naive.totalMedian / result.totalMedian;
             }
