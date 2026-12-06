@@ -1,0 +1,259 @@
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "https://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml" lang="ru">
+<head>
+<meta http-equiv="Content-Type" content="text/xhtml;charset=UTF-8"/>
+<meta http-equiv="X-UA-Compatible" content="IE=11"/>
+<meta name="generator" content="Doxygen 1.9.8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Lab_03: cuBLAS Parallel Programming: Файл cuda_utils.hpp</title>
+<link href="tabs.css" rel="stylesheet" type="text/css"/>
+<script type="text/javascript" src="jquery.js"></script>
+<script type="text/javascript" src="dynsections.js"></script>
+<link href="search/search.css" rel="stylesheet" type="text/css"/>
+<script type="text/javascript" src="search/searchdata.js"></script>
+<script type="text/javascript" src="search/search.js"></script>
+<link href="doxygen.css" rel="stylesheet" type="text/css" />
+</head>
+<body>
+<div id="top"><!-- do not remove this div, it is closed by doxygen! -->
+<div id="titlearea">
+<table cellspacing="0" cellpadding="0">
+ <tbody>
+ <tr id="projectrow">
+  <td id="projectalign">
+   <div id="projectname">Lab_03: cuBLAS Parallel Programming<span id="projectnumber">&#160;3.0</span>
+   </div>
+   <div id="projectbrief">Реализация умножения матриц методами Naive, Tiled, cuBLAS и исследование влияния размеров блоков и решёток на производительность</div>
+  </td>
+ </tr>
+ </tbody>
+</table>
+</div>
+<!-- end header part -->
+<!-- Создано системой Doxygen 1.9.8 -->
+<script type="text/javascript">
+/* @license magnet:?xt=urn:btih:d3d9a9a6595521f9666a5e94cc830dab83b65699&amp;dn=expat.txt MIT */
+var searchBox = new SearchBox("searchBox", "search/",'.html');
+/* @license-end */
+</script>
+<script type="text/javascript" src="menudata.js"></script>
+<script type="text/javascript" src="menu.js"></script>
+<script type="text/javascript">
+/* @license magnet:?xt=urn:btih:d3d9a9a6595521f9666a5e94cc830dab83b65699&amp;dn=expat.txt MIT */
+$(function() {
+  initMenu('',true,false,'search.php','Поиск');
+  $(document).ready(function() { init_search(); });
+});
+/* @license-end */
+</script>
+<div id="main-nav"></div>
+<!-- window showing the filter options -->
+<div id="MSearchSelectWindow"
+     onmouseover="return searchBox.OnSearchSelectShow()"
+     onmouseout="return searchBox.OnSearchSelectHide()"
+     onkeydown="return searchBox.OnSearchSelectKey(event)">
+</div>
+
+<!-- iframe showing the search results (closed by default) -->
+<div id="MSearchResultsWindow">
+<div id="MSearchResults">
+<div class="SRPage">
+<div id="SRIndex">
+<div id="SRResults"></div>
+<div class="SRStatus" id="Loading">Загрузка...</div>
+<div class="SRStatus" id="Searching">Поиск...</div>
+<div class="SRStatus" id="NoMatches">Не найдено</div>
+</div>
+</div>
+</div>
+</div>
+
+</div><!-- top -->
+<div class="header">
+  <div class="summary">
+<a href="#nested-classes">Классы</a> &#124;
+<a href="#define-members">Макросы</a> &#124;
+<a href="#enum-members">Перечисления</a> &#124;
+<a href="#func-members">Функции</a>  </div>
+  <div class="headertitle"><div class="title">Файл cuda_utils.hpp</div></div>
+</div><!--header-->
+<div class="contents">
+
+<p>Обработка ошибок CUDA / cuBLAS и RAII-обёртки над ресурсами.  
+<a href="#details">Подробнее...</a></p>
+<div class="textblock"><code>#include &lt;cuda_runtime.h&gt;</code><br />
+<code>#include &lt;cstddef&gt;</code><br />
+<code>#include &lt;iostream&gt;</code><br />
+<code>#include &lt;stdexcept&gt;</code><br />
+<code>#include &lt;string&gt;</code><br />
+</div>
+<p><a href="cuda__utils_8hpp_source.html">См. исходные тексты.</a></p>
+<table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="nested-classes" name="nested-classes"></a>
+Классы</h2></td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">class &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classCudaError.html">CudaError</a></td></tr>
+<tr class="memdesc:"><td class="mdescLeft">&#160;</td><td class="mdescRight">Ошибка вызова CUDA Runtime или cuBLAS.  <a href="classCudaError.html#details">Подробнее...</a><br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">class &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classCudaBuffer.html">CudaBuffer&lt; T, Kind &gt;</a></td></tr>
+<tr class="memdesc:"><td class="mdescLeft">&#160;</td><td class="mdescRight">Буфер CUDA, освобождаемый автоматически.  <a href="classCudaBuffer.html#details">Подробнее...</a><br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">class &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classCudaEvent.html">CudaEvent</a></td></tr>
+<tr class="memdesc:"><td class="mdescLeft">&#160;</td><td class="mdescRight">CUDA-событие, уничтожаемое автоматически.  <a href="classCudaEvent.html#details">Подробнее...</a><br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">class &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classCudaStream.html">CudaStream</a></td></tr>
+<tr class="memdesc:"><td class="mdescLeft">&#160;</td><td class="mdescRight">Неблокирующий CUDA stream, уничтожаемый автоматически.  <a href="classCudaStream.html#details">Подробнее...</a><br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="define-members" name="define-members"></a>
+Макросы</h2></td></tr>
+<tr class="memitem:aeaf2b8792be9f99ad11147059ef5079d" id="r_aeaf2b8792be9f99ad11147059ef5079d"><td class="memItemLeft" align="right" valign="top">#define&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="cuda__utils_8hpp.html#aeaf2b8792be9f99ad11147059ef5079d">CUDA_CHECK</a>(call)</td></tr>
+<tr class="memdesc:aeaf2b8792be9f99ad11147059ef5079d"><td class="mdescLeft">&#160;</td><td class="mdescRight">Макрос для проверки кода возврата функции CUDA Runtime API.  <br /></td></tr>
+<tr class="separator:aeaf2b8792be9f99ad11147059ef5079d"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="enum-members" name="enum-members"></a>
+Перечисления</h2></td></tr>
+<tr class="memitem:add7eeb20d24e0378af153fc4c8101a52" id="r_add7eeb20d24e0378af153fc4c8101a52"><td class="memItemLeft" align="right" valign="top">enum class &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="cuda__utils_8hpp.html#add7eeb20d24e0378af153fc4c8101a52">MemoryKind</a> { <a class="el" href="cuda__utils_8hpp.html#add7eeb20d24e0378af153fc4c8101a52ae0ac20adce6ffee48c7151b070aa5737">Device</a>
+, <a class="el" href="cuda__utils_8hpp.html#add7eeb20d24e0378af153fc4c8101a52a4a37ff43bf0a1bfca47cafbb0c22a59c">PinnedHost</a>
+, <a class="el" href="cuda__utils_8hpp.html#add7eeb20d24e0378af153fc4c8101a52a80c202b1c3fd395a7bfe4d846c914bc3">Managed</a>
+ }</td></tr>
+<tr class="memdesc:add7eeb20d24e0378af153fc4c8101a52"><td class="mdescLeft">&#160;</td><td class="mdescRight">Вид выделяемой памяти.  <a href="cuda__utils_8hpp.html#add7eeb20d24e0378af153fc4c8101a52">Подробнее...</a><br /></td></tr>
+<tr class="separator:add7eeb20d24e0378af153fc4c8101a52"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="func-members" name="func-members"></a>
+Функции</h2></td></tr>
+<tr class="memitem:acfc43451f2dd449f2e237dad868c17c4" id="r_acfc43451f2dd449f2e237dad868c17c4"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="cuda__utils_8hpp.html#acfc43451f2dd449f2e237dad868c17c4">cudaWarn</a> (cudaError_t err, const char *action) noexcept</td></tr>
+<tr class="memdesc:acfc43451f2dd449f2e237dad868c17c4"><td class="mdescLeft">&#160;</td><td class="mdescRight">Проверка в деструкторах: исключения запрещены, только сообщение.  <br /></td></tr>
+<tr class="separator:acfc43451f2dd449f2e237dad868c17c4"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table>
+<a name="details" id="details"></a><h2 class="groupheader">Подробное описание</h2>
+<div class="textblock"><p>Обработка ошибок CUDA / cuBLAS и RAII-обёртки над ресурсами. </p>
+<p>Ошибки не завершают программу из места возникновения, а передаются исключением <a class="el" href="classCudaError.html" title="Ошибка вызова CUDA Runtime или cuBLAS.">CudaError</a> вызывающей стороне. Ресурсы освобождаются деструкторами, поэтому ошибка в середине эксперимента не приводит к утечкам и не мешает следующим экспериментам.</p>
+<dl class="section author"><dt>Автор</dt><dd>F.A.S.T. DEVELOPMENT aka Ямщиков Владимир, группа 26162. </dd></dl>
+<dl class="section date"><dt>Дата</dt><dd>15.11.2026. </dd></dl>
+<dl class="section version"><dt>Версия</dt><dd>3.0. </dd></dl>
+
+<p class="definition">См. определение в файле <a class="el" href="cuda__utils_8hpp_source.html">cuda_utils.hpp</a></p>
+</div><h2 class="groupheader">Макросы</h2>
+<a id="aeaf2b8792be9f99ad11147059ef5079d" name="aeaf2b8792be9f99ad11147059ef5079d"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#aeaf2b8792be9f99ad11147059ef5079d">&#9670;&#160;</a></span>CUDA_CHECK</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">#define CUDA_CHECK</td>
+          <td>(</td>
+          <td class="paramtype">&#160;</td>
+          <td class="paramname">call</td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<b>Макроопределение:</b><div class="fragment"><div class="line">    <span class="keywordflow">do</span> {                                                                      \</div>
+<div class="line">        <span class="keyword">const</span> cudaError_t err_ = (call);                                      \</div>
+<div class="line">        if (err_ != cudaSuccess) {                                            \</div>
+<div class="line">            <span class="keywordflow">throw</span> <a class="code hl_class" href="classCudaError.html">CudaError</a>(                                                  \</div>
+<div class="line">                std::string(cudaGetErrorName(err_)) + <span class="stringliteral">&quot;: &quot;</span> +                  \</div>
+<div class="line">                    cudaGetErrorString(err_) + <span class="stringliteral">&quot; [&quot;</span> + #call + <span class="stringliteral">&quot;] at &quot;</span> +       \</div>
+<div class="line">                    __FILE__ + <span class="stringliteral">&quot;:&quot;</span> + std::to_string(__LINE__),                \</div>
+<div class="line">                err_ == cudaErrorMemoryAllocation);                           \</div>
+<div class="line">        }                                                                     \</div>
+<div class="line">    } <span class="keywordflow">while</span> (0)</div>
+<div class="ttc" id="aclassCudaError_html"><div class="ttname"><a href="classCudaError.html">CudaError</a></div><div class="ttdoc">Ошибка вызова CUDA Runtime или cuBLAS.</div><div class="ttdef"><b>Definition</b> <a href="cuda__utils_8hpp_source.html#l00025">cuda_utils.hpp:25</a></div></div>
+</div><!-- fragment -->
+<p>Макрос для проверки кода возврата функции CUDA Runtime API. </p>
+<p>Выполняет переданный вызов CUDA-функции и проверяет полученный код ошибки. При возникновении ошибки выводит её описание, имя исходного файла и номер строки, после чего завершает выполнение программы.</p>
+<dl class="params"><dt>Аргументы</dt><dd>
+  <table class="params">
+    <tr><td class="paramname">call</td><td>Вызов функции CUDA Runtime API, возвращающей cudaError_t.</td></tr>
+  </table>
+  </dd>
+</dl>
+<dl class="section note"><dt>Заметки</dt><dd>Макрос предназначен для проверки синхронных кодов возврата. Для обнаружения ошибок асинхронного выполнения необходимо дополнительно использовать синхронизацию CUDA. </dd></dl>
+
+<p class="definition">См. определение в файле <a class="el" href="cuda__utils_8hpp_source.html">cuda_utils.hpp</a> строка <a class="el" href="cuda__utils_8hpp_source.html#l00051">51</a></p>
+
+</div>
+</div>
+<h2 class="groupheader">Перечисления</h2>
+<a id="add7eeb20d24e0378af153fc4c8101a52" name="add7eeb20d24e0378af153fc4c8101a52"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#add7eeb20d24e0378af153fc4c8101a52">&#9670;&#160;</a></span>MemoryKind</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">enum class <a class="el" href="cuda__utils_8hpp.html#add7eeb20d24e0378af153fc4c8101a52">MemoryKind</a></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">strong</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+<p>Вид выделяемой памяти. </p>
+<table class="fieldtable">
+<tr><th colspan="2">Элементы перечислений</th></tr><tr><td class="fieldname"><a id="add7eeb20d24e0378af153fc4c8101a52ae0ac20adce6ffee48c7151b070aa5737" name="add7eeb20d24e0378af153fc4c8101a52ae0ac20adce6ffee48c7151b070aa5737"></a>Device&#160;</td><td class="fielddoc"></td></tr>
+<tr><td class="fieldname"><a id="add7eeb20d24e0378af153fc4c8101a52a4a37ff43bf0a1bfca47cafbb0c22a59c" name="add7eeb20d24e0378af153fc4c8101a52a4a37ff43bf0a1bfca47cafbb0c22a59c"></a>PinnedHost&#160;</td><td class="fielddoc"></td></tr>
+<tr><td class="fieldname"><a id="add7eeb20d24e0378af153fc4c8101a52a80c202b1c3fd395a7bfe4d846c914bc3" name="add7eeb20d24e0378af153fc4c8101a52a80c202b1c3fd395a7bfe4d846c914bc3"></a>Managed&#160;</td><td class="fielddoc"></td></tr>
+</table>
+
+<p class="definition">См. определение в файле <a class="el" href="cuda__utils_8hpp_source.html">cuda_utils.hpp</a> строка <a class="el" href="cuda__utils_8hpp_source.html#l00073">73</a></p>
+
+</div>
+</div>
+<h2 class="groupheader">Функции</h2>
+<a id="acfc43451f2dd449f2e237dad868c17c4" name="acfc43451f2dd449f2e237dad868c17c4"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#acfc43451f2dd449f2e237dad868c17c4">&#9670;&#160;</a></span>cudaWarn()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">void cudaWarn </td>
+          <td>(</td>
+          <td class="paramtype">cudaError_t&#160;</td>
+          <td class="paramname"><em>err</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const char *&#160;</td>
+          <td class="paramname"><em>action</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span><span class="mlabel">noexcept</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+<p>Проверка в деструкторах: исключения запрещены, только сообщение. </p>
+
+<p class="definition">См. определение в файле <a class="el" href="cuda__utils_8hpp_source.html">cuda_utils.hpp</a> строка <a class="el" href="cuda__utils_8hpp_source.html#l00064">64</a></p>
+
+<p class="reference">Используется в <a class="el" href="cuda__utils_8hpp_source.html#l00100">CudaBuffer&lt; T, Kind &gt;::release()</a>, <a class="el" href="cuda__utils_8hpp_source.html#l00122">CudaEvent::~CudaEvent()</a> и <a class="el" href="cuda__utils_8hpp_source.html#l00138">CudaStream::~CudaStream()</a>.</p>
+
+</div>
+</div>
+</div><!-- contents -->
+<!-- start footer part -->
+<hr class="footer"/><address class="footer"><small>
+Создано системой&#160;<a href="https://www.doxygen.org/index.html"><img class="footer" src="doxygen.svg" width="104" height="31" alt="doxygen"/></a> 1.9.8
+</small></address>
+</body>
+</html>

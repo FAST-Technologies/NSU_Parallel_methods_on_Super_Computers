@@ -1,0 +1,285 @@
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "https://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml" lang="ru">
+<head>
+<meta http-equiv="Content-Type" content="text/xhtml;charset=UTF-8"/>
+<meta http-equiv="X-UA-Compatible" content="IE=11"/>
+<meta name="generator" content="Doxygen 1.9.8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Lab_03: cuBLAS Parallel Programming: Класс CudaEvent</title>
+<link href="tabs.css" rel="stylesheet" type="text/css"/>
+<script type="text/javascript" src="jquery.js"></script>
+<script type="text/javascript" src="dynsections.js"></script>
+<link href="search/search.css" rel="stylesheet" type="text/css"/>
+<script type="text/javascript" src="search/searchdata.js"></script>
+<script type="text/javascript" src="search/search.js"></script>
+<link href="doxygen.css" rel="stylesheet" type="text/css" />
+</head>
+<body>
+<div id="top"><!-- do not remove this div, it is closed by doxygen! -->
+<div id="titlearea">
+<table cellspacing="0" cellpadding="0">
+ <tbody>
+ <tr id="projectrow">
+  <td id="projectalign">
+   <div id="projectname">Lab_03: cuBLAS Parallel Programming<span id="projectnumber">&#160;3.0</span>
+   </div>
+   <div id="projectbrief">Реализация умножения матриц методами Naive, Tiled, cuBLAS и исследование влияния размеров блоков и решёток на производительность</div>
+  </td>
+ </tr>
+ </tbody>
+</table>
+</div>
+<!-- end header part -->
+<!-- Создано системой Doxygen 1.9.8 -->
+<script type="text/javascript">
+/* @license magnet:?xt=urn:btih:d3d9a9a6595521f9666a5e94cc830dab83b65699&amp;dn=expat.txt MIT */
+var searchBox = new SearchBox("searchBox", "search/",'.html');
+/* @license-end */
+</script>
+<script type="text/javascript" src="menudata.js"></script>
+<script type="text/javascript" src="menu.js"></script>
+<script type="text/javascript">
+/* @license magnet:?xt=urn:btih:d3d9a9a6595521f9666a5e94cc830dab83b65699&amp;dn=expat.txt MIT */
+$(function() {
+  initMenu('',true,false,'search.php','Поиск');
+  $(document).ready(function() { init_search(); });
+});
+/* @license-end */
+</script>
+<div id="main-nav"></div>
+<!-- window showing the filter options -->
+<div id="MSearchSelectWindow"
+     onmouseover="return searchBox.OnSearchSelectShow()"
+     onmouseout="return searchBox.OnSearchSelectHide()"
+     onkeydown="return searchBox.OnSearchSelectKey(event)">
+</div>
+
+<!-- iframe showing the search results (closed by default) -->
+<div id="MSearchResultsWindow">
+<div id="MSearchResults">
+<div class="SRPage">
+<div id="SRIndex">
+<div id="SRResults"></div>
+<div class="SRStatus" id="Loading">Загрузка...</div>
+<div class="SRStatus" id="Searching">Поиск...</div>
+<div class="SRStatus" id="NoMatches">Не найдено</div>
+</div>
+</div>
+</div>
+</div>
+
+</div><!-- top -->
+<div class="header">
+  <div class="summary">
+<a href="#pub-methods">Открытые члены</a> &#124;
+<a href="#pri-attribs">Закрытые данные</a> &#124;
+<a href="classCudaEvent-members.html">Полный список членов класса</a>  </div>
+  <div class="headertitle"><div class="title">Класс CudaEvent</div></div>
+</div><!--header-->
+<div class="contents">
+
+<p>CUDA-событие, уничтожаемое автоматически.  
+ <a href="classCudaEvent.html#details">Подробнее...</a></p>
+
+<p><code>#include &lt;<a class="el" href="cuda__utils_8hpp_source.html">cuda_utils.hpp</a>&gt;</code></p>
+<table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-methods" name="pub-methods"></a>
+Открытые члены</h2></td></tr>
+<tr class="memitem:a7fdbeda1b085723eac0228fce2dee75d" id="r_a7fdbeda1b085723eac0228fce2dee75d"><td class="memItemLeft" align="right" valign="top">&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classCudaEvent.html#a7fdbeda1b085723eac0228fce2dee75d">CudaEvent</a> ()</td></tr>
+<tr class="separator:a7fdbeda1b085723eac0228fce2dee75d"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aa9b54d808fd699d3de85e03fe1ec8551" id="r_aa9b54d808fd699d3de85e03fe1ec8551"><td class="memItemLeft" align="right" valign="top">&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classCudaEvent.html#aa9b54d808fd699d3de85e03fe1ec8551">CudaEvent</a> (const <a class="el" href="classCudaEvent.html">CudaEvent</a> &amp;)=delete</td></tr>
+<tr class="separator:aa9b54d808fd699d3de85e03fe1ec8551"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ac0323ecdf5c38da747701e3124949d2b" id="r_ac0323ecdf5c38da747701e3124949d2b"><td class="memItemLeft" align="right" valign="top"><a class="el" href="classCudaEvent.html">CudaEvent</a> &amp;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classCudaEvent.html#ac0323ecdf5c38da747701e3124949d2b">operator=</a> (const <a class="el" href="classCudaEvent.html">CudaEvent</a> &amp;)=delete</td></tr>
+<tr class="separator:ac0323ecdf5c38da747701e3124949d2b"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aecb9f6457032cfb179402e081070d7c9" id="r_aecb9f6457032cfb179402e081070d7c9"><td class="memItemLeft" align="right" valign="top">&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classCudaEvent.html#aecb9f6457032cfb179402e081070d7c9">~CudaEvent</a> ()</td></tr>
+<tr class="separator:aecb9f6457032cfb179402e081070d7c9"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a14cd86a421c671a7470eb66b05833e85" id="r_a14cd86a421c671a7470eb66b05833e85"><td class="memItemLeft" align="right" valign="top">cudaEvent_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classCudaEvent.html#a14cd86a421c671a7470eb66b05833e85">get</a> () const noexcept</td></tr>
+<tr class="separator:a14cd86a421c671a7470eb66b05833e85"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pri-attribs" name="pri-attribs"></a>
+Закрытые данные</h2></td></tr>
+<tr class="memitem:a7c38f9cb69189099ad4a31e411f77738" id="r_a7c38f9cb69189099ad4a31e411f77738"><td class="memItemLeft" align="right" valign="top">cudaEvent_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classCudaEvent.html#a7c38f9cb69189099ad4a31e411f77738">event_</a> {}</td></tr>
+<tr class="separator:a7c38f9cb69189099ad4a31e411f77738"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table>
+<a name="details" id="details"></a><h2 class="groupheader">Подробное описание</h2>
+<div class="textblock"><p>CUDA-событие, уничтожаемое автоматически. </p>
+
+<p class="definition">См. определение в файле <a class="el" href="cuda__utils_8hpp_source.html">cuda_utils.hpp</a> строка <a class="el" href="cuda__utils_8hpp_source.html#l00117">117</a></p>
+</div><h2 class="groupheader">Конструктор(ы)</h2>
+<a id="a7fdbeda1b085723eac0228fce2dee75d" name="a7fdbeda1b085723eac0228fce2dee75d"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a7fdbeda1b085723eac0228fce2dee75d">&#9670;&#160;</a></span>CudaEvent() <span class="overload">[1/2]</span></h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">CudaEvent::CudaEvent </td>
+          <td>(</td>
+          <td class="paramname"></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+<p class="definition">См. определение в файле <a class="el" href="cuda__utils_8hpp_source.html">cuda_utils.hpp</a> строка <a class="el" href="cuda__utils_8hpp_source.html#l00119">119</a></p>
+
+<p class="reference">Перекрестные ссылки <a class="el" href="cuda__utils_8hpp_source.html#l00051">CUDA_CHECK</a> и <a class="el" href="cuda__utils_8hpp_source.html#l00126">event_</a>.</p>
+
+</div>
+</div>
+<a id="aa9b54d808fd699d3de85e03fe1ec8551" name="aa9b54d808fd699d3de85e03fe1ec8551"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#aa9b54d808fd699d3de85e03fe1ec8551">&#9670;&#160;</a></span>CudaEvent() <span class="overload">[2/2]</span></h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">CudaEvent::CudaEvent </td>
+          <td>(</td>
+          <td class="paramtype">const <a class="el" href="classCudaEvent.html">CudaEvent</a> &amp;&#160;</td>
+          <td class="paramname"></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">delete</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+</div>
+</div>
+<a id="aecb9f6457032cfb179402e081070d7c9" name="aecb9f6457032cfb179402e081070d7c9"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#aecb9f6457032cfb179402e081070d7c9">&#9670;&#160;</a></span>~CudaEvent()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">CudaEvent::~CudaEvent </td>
+          <td>(</td>
+          <td class="paramname"></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+<p class="definition">См. определение в файле <a class="el" href="cuda__utils_8hpp_source.html">cuda_utils.hpp</a> строка <a class="el" href="cuda__utils_8hpp_source.html#l00122">122</a></p>
+
+<p class="reference">Перекрестные ссылки <a class="el" href="cuda__utils_8hpp_source.html#l00064">cudaWarn()</a> и <a class="el" href="cuda__utils_8hpp_source.html#l00126">event_</a>.</p>
+
+</div>
+</div>
+<h2 class="groupheader">Методы</h2>
+<a id="a14cd86a421c671a7470eb66b05833e85" name="a14cd86a421c671a7470eb66b05833e85"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a14cd86a421c671a7470eb66b05833e85">&#9670;&#160;</a></span>get()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">cudaEvent_t CudaEvent::get </td>
+          <td>(</td>
+          <td class="paramname"></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span><span class="mlabel">noexcept</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+<p class="definition">См. определение в файле <a class="el" href="cuda__utils_8hpp_source.html">cuda_utils.hpp</a> строка <a class="el" href="cuda__utils_8hpp_source.html#l00123">123</a></p>
+
+<p class="reference">Перекрестные ссылки <a class="el" href="cuda__utils_8hpp_source.html#l00126">event_</a>.</p>
+
+</div>
+</div>
+<a id="ac0323ecdf5c38da747701e3124949d2b" name="ac0323ecdf5c38da747701e3124949d2b"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ac0323ecdf5c38da747701e3124949d2b">&#9670;&#160;</a></span>operator=()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname"><a class="el" href="classCudaEvent.html">CudaEvent</a> &amp; CudaEvent::operator= </td>
+          <td>(</td>
+          <td class="paramtype">const <a class="el" href="classCudaEvent.html">CudaEvent</a> &amp;&#160;</td>
+          <td class="paramname"></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">delete</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+</div>
+</div>
+<h2 class="groupheader">Данные класса</h2>
+<a id="a7c38f9cb69189099ad4a31e411f77738" name="a7c38f9cb69189099ad4a31e411f77738"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a7c38f9cb69189099ad4a31e411f77738">&#9670;&#160;</a></span>event_</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">cudaEvent_t CudaEvent::event_ {}</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">private</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+<p class="definition">См. определение в файле <a class="el" href="cuda__utils_8hpp_source.html">cuda_utils.hpp</a> строка <a class="el" href="cuda__utils_8hpp_source.html#l00126">126</a></p>
+
+<p class="reference">Используется в <a class="el" href="cuda__utils_8hpp_source.html#l00119">CudaEvent()</a>, <a class="el" href="cuda__utils_8hpp_source.html#l00123">get()</a> и <a class="el" href="cuda__utils_8hpp_source.html#l00122">~CudaEvent()</a>.</p>
+
+</div>
+</div>
+<hr/>Объявления и описания членов класса находятся в файле:<ul>
+<li><a class="el" href="cuda__utils_8hpp_source.html">cuda_utils.hpp</a></li>
+</ul>
+</div><!-- contents -->
+<!-- start footer part -->
+<hr class="footer"/><address class="footer"><small>
+Создано системой&#160;<a href="https://www.doxygen.org/index.html"><img class="footer" src="doxygen.svg" width="104" height="31" alt="doxygen"/></a> 1.9.8
+</small></address>
+</body>
+</html>
