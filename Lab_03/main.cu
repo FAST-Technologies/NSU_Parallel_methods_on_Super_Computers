@@ -410,13 +410,13 @@ int main(int argc, char** argv) try {
 
     // Linux: раздельное отображение P-core и E-core.
     if (cpuPcorePeakAvailable) {
-        main_detail::printCpuCore("P-cores", gpuInfo.cpu.pCore);
+        printCpuCore("P-cores", gpuInfo.cpu.pCore);
     } else {
         std::cout << "P-cores: N/A (topology not detected)\n";
     }
 
     if (gpuInfo.cpu.eCore.cpuId >= 0) {
-        main_detail::printCpuCore("E-cores", gpuInfo.cpu.eCore);
+        printCpuCore("E-cores", gpuInfo.cpu.eCore);
     } else {
         std::cout << "E-cores: N/A (topology not detected)\n";
     }

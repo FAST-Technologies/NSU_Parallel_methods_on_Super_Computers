@@ -76,29 +76,6 @@ void coresPerSM(int major, int minor, int& fp32, int& fp64) noexcept
     else if (major == 12 && minor == 0) { fp32 = 128; fp64 = 2; }      // Blackwell
 }
 
-#ifdef _WIN32
-
-[[nodiscard]] double cpuClockGHz() noexcept
-{
-    DWORD mhz = 0;
-    DWORD size = sizeof(mhz);
-
-    if (RegGetValueA(
-            HKEY_LOCAL_MACHINE,
-            "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
-            "~MHz",
-            RRF_RT_REG_DWORD,
-            nullptr,
-            &mhz,
-            &size) == ERROR_SUCCESS) {
-        return static_cast<double>(mhz) / 1000.0;
-    }
-
-    return peak::defaults::UNKNOWN_CLOCK;
-}
-
-#endif
-
 [[nodiscard]] int amdZenFp32FlopsPerCycle() noexcept
 {
 #if defined(_MSC_VER)
@@ -370,80 +347,26 @@ void coresPerSM(int major, int minor, int& fp32, int& fp64) noexcept
     return static_cast<int>(value);
 }
 
+#ifdef _WIN32
 
-#ifdef __linux__
-
-[[nodiscard]] double readCpuClockGHz(int cpuId, std::string& source) noexcept
+[[nodiscard]] double cpuClockGHz() noexcept
 {
-    source = "unknown";
-    if (cpuId < 0) {
-        return peak::defaults::UNKNOWN_CLOCK;
+    DWORD mhz = 0;
+    DWORD size = sizeof(mhz);
+
+    if (RegGetValueA(
+            HKEY_LOCAL_MACHINE,
+            "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
+            "~MHz",
+            RRF_RT_REG_DWORD,
+            nullptr,
+            &mhz,
+            &size) == ERROR_SUCCESS) {
+        return static_cast<double>(mhz) / 1000.0;
     }
 
-    // Предпочтительный источник: максимальная частота из sysfs.
-    const std::string path =
-        "/sys/devices/system/cpu/cpu" + std::to_string(cpuId) +
-        "/cpufreq/cpuinfo_max_freq";
-
-    std::ifstream maxFreqFile(path);
-    double kHz = 0.0;
-
-    if (maxFreqFile >> kHz && kHz > 0.0) {
-        source = "sysfs cpuinfo_max_freq";
-        return kHz / 1.0e6;
-    }
-
-    // Резервный источник: текущая частота нужного CPU.
-    std::ifstream cpuInfoFile("/proc/cpuinfo");
-    if (!cpuInfoFile) {
-        return peak::defaults::UNKNOWN_CLOCK;
-    }
-
-    std::string line;
-    int currentProcessor = -1;
-
-    while (std::getline(cpuInfoFile, line)) {
-        const auto colon = line.find(':');
-        if (colon == std::string::npos) {
-            continue;
-        }
-
-        const std::string key = line.substr(0, colon);
-        const auto keyBegin = key.find_first_not_of(" \\t");
-        if (keyBegin == std::string::npos) {
-            continue;
-        }
-
-        const auto keyEnd = key.find_last_not_of(" \\t");
-        const std::string field =
-            key.substr(keyBegin, keyEnd - keyBegin + 1);
-
-        const std::string value = line.substr(colon + 1);
-
-        if (field == "processor") {
-            try {
-                currentProcessor = std::stoi(value);
-            }
-            catch (const std::exception&) {
-                currentProcessor = -1;
-            }
-        }
-        else if (field == "cpu MHz" && currentProcessor == cpuId) {
-            std::istringstream valueStream(value);
-            double MHz = 0.0;
-
-            if (valueStream >> MHz && MHz > 0.0) {
-                source = "/proc/cpuinfo cpu MHz";
-                return MHz / 1000.0;
-            }
-        }
-    }
     return peak::defaults::UNKNOWN_CLOCK;
 }
-
-#endif
-
-#ifdef _WIN32
 
 [[nodiscard]] WindowsCpuTopology readWindowsCpuTopology() noexcept
 {
@@ -631,8 +554,6 @@ void coresPerSM(int major, int minor, int& fp32, int& fp64) noexcept
     return static_cast<bool>(file >> value);
 }
 
-#ifdef __linux__
-
 [[nodiscard]] int readIntelCoreTypeOnCpu(int cpuId) noexcept
 {
 #if defined(__x86_64__) || defined(__i386__)
@@ -689,8 +610,6 @@ void coresPerSM(int major, int minor, int& fp32, int& fp64) noexcept
     return 0;
 #endif
 }
-
-#endif
 
 [[nodiscard]] int cpuFp32FlopsPerCycleOnCpu(int cpuId) noexcept
 {
@@ -785,9 +704,18 @@ void coresPerSM(int major, int minor, int& fp32, int& fp64) noexcept
         const auto topology = entry.path() / "topology";
 
         // core_type может отсутствовать — это не причина пропускать CPU.
-        readIntFile(topology / "core_type", info.coreType);
-        readIntFile(topology / "physical_package_id", info.packageId);
-        readIntFile(topology / "core_id", info.coreId);
+        const bool hasCoreType =
+            readIntFile(topology / "core_type", info.coreType);
+
+        const bool hasPackageId =
+            readIntFile(topology / "physical_package_id", info.packageId);
+
+        const bool hasCoreId =
+            readIntFile(topology / "core_id", info.coreId);
+
+        (void)hasCoreType;
+        (void)hasPackageId;
+        (void)hasCoreId;
 
         info.clockGHz = readCpuClockGHz(
             info.cpuId,
@@ -856,6 +784,74 @@ void coresPerSM(int major, int minor, int& fp32, int& fp64) noexcept
     result.aggregateFP64GFLOPS = result.peakFP64GFLOPS * static_cast<double>(result.coreCount);
 
     return result;
+}
+
+[[nodiscard]] double readCpuClockGHz(int cpuId, std::string& source) noexcept
+{
+    source = "unknown";
+    if (cpuId < 0) {
+        return peak::defaults::UNKNOWN_CLOCK;
+    }
+
+    // Предпочтительный источник: максимальная частота из sysfs.
+    const std::string path =
+        "/sys/devices/system/cpu/cpu" + std::to_string(cpuId) +
+        "/cpufreq/cpuinfo_max_freq";
+
+    std::ifstream maxFreqFile(path);
+    double kHz = 0.0;
+
+    if (maxFreqFile >> kHz && kHz > 0.0) {
+        source = "sysfs cpuinfo_max_freq";
+        return kHz / 1.0e6;
+    }
+
+    // Резервный источник: текущая частота нужного CPU.
+    std::ifstream cpuInfoFile("/proc/cpuinfo");
+    if (!cpuInfoFile) {
+        return peak::defaults::UNKNOWN_CLOCK;
+    }
+
+    std::string line;
+    int currentProcessor = -1;
+
+    while (std::getline(cpuInfoFile, line)) {
+        const auto colon = line.find(':');
+        if (colon == std::string::npos) {
+            continue;
+        }
+
+        const std::string key = line.substr(0, colon);
+        const auto keyBegin = key.find_first_not_of(" \\t");
+        if (keyBegin == std::string::npos) {
+            continue;
+        }
+
+        const auto keyEnd = key.find_last_not_of(" \\t");
+        const std::string field =
+            key.substr(keyBegin, keyEnd - keyBegin + 1);
+
+        const std::string value = line.substr(colon + 1);
+
+        if (field == "processor") {
+            try {
+                currentProcessor = std::stoi(value);
+            }
+            catch (const std::exception&) {
+                currentProcessor = -1;
+            }
+        }
+        else if (field == "cpu MHz" && currentProcessor == cpuId) {
+            std::istringstream valueStream(value);
+            double MHz = 0.0;
+
+            if (valueStream >> MHz && MHz > 0.0) {
+                source = "/proc/cpuinfo cpu MHz";
+                return MHz / 1000.0;
+            }
+        }
+    }
+    return peak::defaults::UNKNOWN_CLOCK;
 }
 
 #endif

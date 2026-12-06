@@ -211,20 +211,6 @@ namespace detail {
  */
 void coresPerSM(int major, int minor, int& fp32, int& fp64) noexcept;
 
-#ifdef _WIN32
-
-/**
- * @brief Сообщаемая базовая частота CPU в ГГц из Windows Registry.
- *
- * @return Частота в ГГц; 0.0, если определить не удалось.
- *
- * @note Значение Registry "~MHz" не является гарантированной
- *       максимальной Boost-частотой.
- */
-[[nodiscard]] double cpuClockGHz() noexcept;
-
-#endif
-
 /**
  * @brief Определяет FP32 FLOP/cycle для известных AMD Zen.
  *
@@ -268,29 +254,17 @@ void coresPerSM(int major, int minor, int& fp32, int& fp64) noexcept;
  */
 [[nodiscard]] int envCpuIdOr(std::string_view name, int fallback) noexcept;
 
-#ifdef __linux__
+#ifdef _WIN32
 
 /**
- * @brief Читает частоту указанного логического CPU в ГГц.
+ * @brief Сообщаемая базовая частота CPU в ГГц из Windows Registry.
  *
- * @details Сначала используется cpuinfo_max_freq из sysfs.
- *          Если файл недоступен, функция ищет cpu MHz именно
- *          для указанного processor в /proc/cpuinfo.
+ * @return Частота в ГГц; 0.0, если определить не удалось.
  *
- * @param cpuId Номер логического CPU.
- * @param source Источник информации о частоте.
- *
- * @return Максимальная частота из sysfs либо текущая частота
- *         из /proc/cpuinfo; 0.0, если определить не удалось.
- *
- * @note Значение из /proc/cpuinfo — текущая, а не максимальная
- *       частота. Она может меняться во время работы процессора.
+ * @note Значение Registry "~MHz" не является гарантированной
+ *       максимальной Boost-частотой.
  */
-[[nodiscard]] double readCpuClockGHz(int cpuId, std::string& source) noexcept;
-
-#endif
-
-#ifdef _WIN32
+[[nodiscard]] double cpuClockGHz() noexcept;
 
 /**
  * @brief Получает топологию физических и логических процессоров Windows.
@@ -322,6 +296,24 @@ void coresPerSM(int major, int minor, int& fp32, int& fp64) noexcept;
 #endif
 
 #ifdef __linux__
+
+/**
+ * @brief Читает частоту указанного логического CPU в ГГц.
+ *
+ * @details Сначала используется cpuinfo_max_freq из sysfs.
+ *          Если файл недоступен, функция ищет cpu MHz именно
+ *          для указанного processor в /proc/cpuinfo.
+ *
+ * @param cpuId Номер логического CPU.
+ * @param source Источник информации о частоте.
+ *
+ * @return Максимальная частота из sysfs либо текущая частота
+ *         из /proc/cpuinfo; 0.0, если определить не удалось.
+ *
+ * @note Значение из /proc/cpuinfo — текущая, а не максимальная
+ *       частота. Она может меняться во время работы процессора.
+ */
+[[nodiscard]] double readCpuClockGHz(int cpuId, std::string& source) noexcept;
 
 /**
  * @brief Безопасно читает одно целое число из файла в sysfs.
