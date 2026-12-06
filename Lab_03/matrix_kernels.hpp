@@ -17,6 +17,14 @@
 #include "config.hpp"
 
 #include <vector>
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <type_traits>
+#include <algorithm>
+#include <cstdint>
 
 #ifdef __CUDACC__
 #include <cuda_runtime.h>
@@ -69,6 +77,10 @@ __global__ void matrixMultNaive(
  *
  * @note Размер CUDA-блока при запуске должен быть квадратным
  *       (blockDim.x == blockDim.y); сторона блока играет роль тайла.
+ *       extern __shared__ массив делится на два тайла: shared_A и
+ *       shared_B со смещением tileSize^2. Сторона тайла берётся из
+ *       blockDim.x, поэтому блок обязан быть квадратным. Граничные
+ *       элементы заполняются нулями (zero-padding).
  */
 __global__ void matrixMultTiledDynamic(
     const BASE_TYPE* A,
@@ -172,8 +184,10 @@ __global__ void matrixMultTiledStaticTpl(
  * @throws std::invalid_argument если N <= 0.
  *
  * @note После выполнения функция содержит N * N элементов. Значения
- *       генерируются rand() в диапазоне [-5, 5]; начальное состояние
- *       генератора задаётся вызывающей стороной (srand в main).
+ *       генерируются в диапазоне [-5, 5]; начальное состояние
+ *       генератора задаётся вызывающей стороной (srand в main), при несоответствии размера вектора N * N
+ *       выполняется resize. Генератор — стандартный rand(), seed
+ *       задаётся вызывающей стороной.
  */
 void initMatrix(std::vector<BASE_TYPE>& mat, int N);
 
@@ -188,6 +202,10 @@ void initMatrix(std::vector<BASE_TYPE>& mat, int N);
  * @param result Результирующая матрица, полученная GPU-алгоритмом.
  * @param reference Эталонная матрица для сравнения.
  * @param N Размер стороны квадратных матриц.
+ *
+ * @note Два прохода: первый проверяет конечность и накапливает RMS
+ *       эталона, второй сравнивает с допуском verificationTolerance.
+ *       О первом несовпадении сообщается в stderr.
  *
  * @return true, если проверка всех элементов пройдена;
  *         false, если обнаружено отклонение за пределами допуска.
@@ -206,6 +224,12 @@ bool verifyResult(
  *          детерминированная псевдослучайная выборка элементов, отсутствие
  *          NaN и Inf во всём результирующем массиве, а также полные строки
  *          на границах чанков потоковых стратегий (verifyRows).
+ *
+ * @note Точки проверки: четыре угла матрицы (ловят ошибки индексации)
+ *       плюс детерминированная псевдослучайная выборка на LCG с
+ *       константами из Numerical Recipes — воспроизводима между запусками.
+ *       Допуск считается по RMS выборки. В конце вызывается verifyRows
+ *       для полных строк на границах чанков.
  *
  * @param result Результат GPU-умножения.
  * @param A Исходная матрица A.
@@ -229,6 +253,10 @@ bool verifySampled(
  *          с которым сравниваются результаты GPU-вычислений.
  *          Накопление суммы выполняется в double независимо от BASE_TYPE.
  *
+ * @note Порядок циклов i-j-k, накопление в double. Доступ к B идёт
+ *       по столбцам (не кэш-оптимально) — приемлемо для эталона,
+ *       который считается только при N <= 1024.
+ *
  * @param A Исходная матрица A размером N x N.
  * @param B Исходная матрица B размером N x N.
  * @param[out] C Вектор для записи результата умножения размером N x N.
@@ -242,3 +270,54 @@ void computeCPU(
     std::vector<BASE_TYPE>& C,
     int N
 );
+
+namespace detail {
+
+/** @brief Машинный эпсилон BASE_TYPE (FLT_EPSILON / DBL_EPSILON). */
+constexpr double kMachineEpsilon =
+    std::is_same_v<BASE_TYPE, float>
+        ? 1.1920928955078125e-7
+        : 2.2204460492503131e-16;
+
+/** @brief Эмпирический запас к теоретической оценке погрешности. */
+constexpr double kToleranceSafetyFactor = 8.0;
+
+/**
+ * @brief Абсолютный допуск сравнения результата с эталоном.
+ *
+ * @details tol = 8 * eps * sqrt(N) * max(RMS, 1).
+ *          Погрешность скалярного произведения длины N растёт примерно
+ *          как eps * sqrt(N) * масштаб значений; RMS эталона задаёт
+ *          масштаб, max(..., 1) защищает от вырожденных (нулевых) матриц,
+ *          множитель 8 покрывает различия порядков суммирования
+ *          (GPU FMA, блочные схемы, cuBLAS).
+ *
+ * @param referenceRms Среднеквадратичное значение эталонной матрицы.
+ * @param N Длина скалярного произведения (размер матрицы).
+ * @return Абсолютный допуск для поэлементного сравнения.
+ */
+double verificationTolerance(double referenceRms, int N);
+
+/**
+ * @brief Проверяет полные строки результата: первую, среднюю, последнюю
+ *        и границы чанков потоковых стратегий.
+ *
+ * @details Эталон строки считается в double по схеме строка A x B с проходом
+ *          по строкам B (последовательный доступ), O(N^2) на строку.
+ *          Границы чанков вычисляются по NUM_STREAMS так же, как
+ *          в runStreaming.
+ *
+ * @param result Результат GPU-умножения.
+ * @param A Исходная матрица A.
+ * @param B Исходная матрица B.
+ * @param N Размер стороны матриц.
+ * @return true, если все проверенные строки укладываются в допуск.
+ */
+bool verifyRows(
+    const std::vector<BASE_TYPE>& result,
+    const std::vector<BASE_TYPE>& A,
+    const std::vector<BASE_TYPE>& B,
+    int N
+);
+
+} // namespace detail

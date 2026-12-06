@@ -11,6 +11,8 @@
  * @version 3.1.
  */
 
+#include "main_utils.hpp"
+
 #include "config.hpp"
 #include "matrix_kernels.hpp"
 #include "benchmark.hpp"
@@ -58,14 +60,10 @@ constexpr int EXIT_PARTIAL = 2;  ///< Прогон завершён, часть 
 /** @brief Название точности для CSV ("f32" / "f64"). */
 constexpr const char* kPrecisionName =
     std::is_same_v<BASE_TYPE, float> ? "f32" : "f64";
+} // namespace
 
-/**
- * @brief Преобразует строку в положительное целое число.
- *
- * @param text Исходная строка.
- * @param[out] value Переменная для сохранения результата.
- * @return true, если строка целиком содержит корректное положительное число.
- */
+namespace main_detail{
+
 bool parsePositiveInt(std::string_view text, int& value) {
     if (text.empty()) {
         return false;
@@ -89,11 +87,6 @@ bool parsePositiveInt(std::string_view text, int& value) {
     return true;
 }
 
-/**
- * @brief Выводит справку по использованию программы.
- *
- * @param executable Имя исполняемого файла.
- */
 void printUsage(const char* executable) {
     std::cout
     << "\nCUDA Matrix Multiplication Benchmark\n\n"
@@ -124,16 +117,10 @@ void printUsage(const char* executable) {
     << "Exit codes: 0 - OK, 1 - fatal error, 2 - some cases failed.\n";
 }
 
-/**
- * @brief Разбирает аргументы командной строки.
- *
- * @param argc Количество аргументов.
- * @param argv Массив аргументов.
- * @param[out] matrixSizes Набор размеров матриц для запуска.
- * @param[out] singleRun Признак одиночного режима.
- * @param[out] blockSize Выбранный размер CUDA-блока.
- * @return true, если аргументы корректны и запуск можно продолжать.
- */
+void printWarning(const char* warnString) {
+    std::cerr << "Warning: " << warnString;
+}
+
 bool parseArguments(
     int argc,
     char** argv,
@@ -199,11 +186,6 @@ bool parseArguments(
     return true;
 }
 
-/**
- * @brief Предел N для CPU-замера с учётом LAB_CPU_MAX_N.
- * @return Максимальный N; 0 — CPU-замер отключён.
- * @throws std::invalid_argument при некорректном значении переменной.
- */
 int cpuBaselineMaxN() {
     const char* text = std::getenv("LAB_CPU_MAX_N");
     if (text == nullptr || *text == '\0') {
@@ -220,12 +202,6 @@ int cpuBaselineMaxN() {
     return value;
 }
 
-/**
- * @brief Печатает значение метрики или N/A.
- * @param label Подпись перед значением.
- * @param value Значение метрики (<= 0 считается неопределённым).
- * @param unit Единица измерения, добавляемая к значению.
- */
 void printMetric(const char* label, double value, const char* unit) {
     std::cout << label;
     if (value > 0.0) {
@@ -235,27 +211,6 @@ void printMetric(const char* label, double value, const char* unit) {
     }
 }
 
-/**
- * @brief Выполняет прогрев и измерения одного случая.
- *
- * @details NUM_WARMUP прогревочных запусков не включаются в статистику;
- *          далее NUM_REPEATS измерений, по которым считаются медианы
- *          стадий и минимум Total. Корректность проверяется после
- *          последнего измерительного запуска: полным сравнением
- *          с CPU-эталоном (если он есть) либо verifySampled.
- *          Ошибка не прерывает программу, а записывается в result.status
- *          (OUT_OF_MEMORY / ERROR / VERIFY_FAILED).
- *
- * @param algorithm Алгоритм умножения.
- * @param strategy Стратегия памяти.
- * @param A Входная матрица A.
- * @param B Входная матрица B.
- * @param[out] C Буфер результата (обнуляется перед каждым запуском).
- * @param reference CPU-эталон; пустой — использовать verifySampled.
- * @param N Размер матриц.
- * @param[out] result Заполняемая структура результата.
- * @return false, если после ошибки GPU-контекст непригоден для работы.
- */
 bool measureCase(
     Algorithm algorithm,
     MemoryStrategy strategy,
@@ -317,7 +272,7 @@ bool measureCase(
     return cudaDeviceSynchronize() == cudaSuccess;
 }
 
-} // namespace
+} // namespace main_detail
 
 /**
  * @brief Точка входа лабораторной работы №3.
@@ -361,7 +316,7 @@ int main(int argc, char** argv) try {
     bool singleRun = false;
     int blockSize = TILE_SIZE;
 
-    if (!parseArguments(argc, argv, matrixSizes, singleRun, blockSize)) {
+    if (!main_detail::parseArguments(argc, argv, matrixSizes, singleRun, blockSize)) {
         return (argc == 2 &&
                 (std::string_view(argv[1]) == "--help" ||
                  std::string_view(argv[1]) == "-h"))
@@ -374,7 +329,7 @@ int main(int argc, char** argv) try {
     const bool skipCublas =
         skipCublasEnv != nullptr &&
         std::string_view(skipCublasEnv) == "1";
-    const int cpuMaxN = cpuBaselineMaxN();
+    const int cpuMaxN = main_detail::cpuBaselineMaxN();
     std::srand(42);
 
     std::cout << std::fixed << std::setprecision(6);
@@ -394,14 +349,6 @@ int main(int argc, char** argv) try {
     const double gpuPeak = isFloat ? gpuInfo.gpu.peakFP32TFLOPS
                                    : gpuInfo.gpu.peakFP64TFLOPS;
 
-    // if (gpuInfo.cpu.pCore.cpuId < 0 ||
-    //     gpuInfo.cpu.pCore.peakFP32GFLOPS <= 0.0 ||
-    //     gpuInfo.cpu.pCore.peakFP64GFLOPS <= 0.0) {
-    //     std::cerr
-    //         << "Fatal: P-core CPU peak is unavailable. "
-    //         << "Check CPU topology and LAB_CPU_PCORE_* settings.\n";
-    //     return EXIT_FATAL;
-    // }
     const bool cpuPcorePeakAvailable =
         gpuInfo.cpu.pCore.cpuId >= 0 &&
         gpuInfo.cpu.pCore.peakFP32GFLOPS > 0.0 &&
@@ -419,13 +366,13 @@ int main(int argc, char** argv) try {
               << gpuInfo.gpu.smCount << " SM x "
               << (isFloat ? gpuInfo.gpu.fp32PerSM : gpuInfo.gpu.fp64PerSM)
               << " cores/SM";
-    printMetric(" = ", gpuPeak, " TFLOPS\n");
+    main_detail::printMetric(" = ", gpuPeak, " TFLOPS\n");
     if (!(gpuPeak > 0.0)) {
         std::cout << " (unknown architecture: set LAB_GPU_FP32_PER_SM / "
                      "LAB_GPU_FP64_PER_SM)\n";
     }
     const auto printCpuCore = [](const char* name,
-                                const CpuCorePeak& core) {
+                                const peak::CpuCorePeak& core) {
         std::cout << name << ":\n";
 
         std::cout << "  CPU id: " << core.cpuId << '\n';
@@ -435,16 +382,16 @@ int main(int argc, char** argv) try {
 
         std::cout << "  FP32: "
                 << core.fp32FlopsPerCycle << " FLOP/cycle";
-        printMetric(" -> ", core.peakFP32GFLOPS, " GFLOPS per core\n");
+        main_detail::printMetric(" -> ", core.peakFP32GFLOPS, " GFLOPS per core\n");
 
         std::cout << "  FP64: "
                 << core.fp64FlopsPerCycle << " FLOP/cycle";
-        printMetric(" -> ", core.peakFP64GFLOPS, " GFLOPS per core\n");
+        main_detail::printMetric(" -> ", core.peakFP64GFLOPS, " GFLOPS per core\n");
 
-        printMetric("  Aggregate FP32: ",
+        main_detail::printMetric("  Aggregate FP32: ",
                     core.aggregateFP32GFLOPS, " GFLOPS\n");
 
-        printMetric("  Aggregate FP64: ",
+        main_detail::printMetric("  Aggregate FP64: ",
                     core.aggregateFP64GFLOPS, " GFLOPS\n");
     };
 
@@ -463,13 +410,13 @@ int main(int argc, char** argv) try {
 
     // Linux: раздельное отображение P-core и E-core.
     if (cpuPcorePeakAvailable) {
-        printCpuCore("P-cores", gpuInfo.cpu.pCore);
+        main_detail::printCpuCore("P-cores", gpuInfo.cpu.pCore);
     } else {
         std::cout << "P-cores: N/A (topology not detected)\n";
     }
 
     if (gpuInfo.cpu.eCore.cpuId >= 0) {
-        printCpuCore("E-cores", gpuInfo.cpu.eCore);
+        main_detail::printCpuCore("E-cores", gpuInfo.cpu.eCore);
     } else {
         std::cout << "E-cores: N/A (topology not detected)\n";
     }
@@ -480,9 +427,8 @@ int main(int argc, char** argv) try {
     // Однородная топология Windows CPU: E-cores не предусмотрены.
 #elif defined(__linux__)
     if (!gpuInfo.cpu.hybridTopologyDetected) {
-        std::cout
-            << "  Warning: hybrid CPU topology was not detected; "
-            << "E-core peak is unavailable.\n";
+        main_detail::printWarning("hybrid CPU topology was not detected; "
+                                  "E-core peak is unavailable.\n");
     }
 #endif
     std::cout << "\n\nBlock size: " << getBlockSize() << " x " << getBlockSize() << '\n';
@@ -508,9 +454,8 @@ int main(int argc, char** argv) try {
     if (isUnifiedPrefetchSupported()) {
         strategies.push_back(MemoryStrategy::UnifiedPrefetch);
     } else {
-        std::cout
-            << "Skipping Unified Prefetch: "
-            << "GPU does not support concurrent managed access.\n";
+        main_detail::printWarning("Skipping Unified Prefetch: "
+                                  "GPU does not support concurrent managed access.\n");
     }
     strategies.push_back(MemoryStrategy::UnifiedManaged);
 #elif defined(_WIN32)
@@ -657,7 +602,7 @@ int main(int argc, char** argv) try {
                     result.gridY = (rows + blockSize - 1) / blockSize;
                 }
 
-                contextAlive = measureCase(
+                contextAlive = main_detail::measureCase(
                     algorithm, strategy, A, B, C, C_reference, N, result);
 
                 if (result.status == "OK" || result.status == "VERIFY_FAILED") {
@@ -706,24 +651,24 @@ int main(int argc, char** argv) try {
 
             std::cout << "\n  [" << result.strategy << " | "
                       << result.algorithm << "] " << result.status << '\n';
-            printMetric("    Kernel: ", result.gflopsKernel, " GFLOPS");
-            printMetric(" | of GPU peak: ", result.peakUtilizationKernelPct, "%");
-            printMetric("\n    Total: ", result.gflopsTotal, " GFLOPS");
-            printMetric(" | of GPU peak: ", result.peakUtilizationTotalPct, "%");
-            printMetric("\n    CPU: ", result.cpuGflops, " GFLOPS");
+            main_detail::printMetric("    Kernel: ", result.gflopsKernel, " GFLOPS");
+            main_detail::printMetric(" | of GPU peak: ", result.peakUtilizationKernelPct, "%");
+            main_detail::printMetric("\n    Total: ", result.gflopsTotal, " GFLOPS");
+            main_detail::printMetric(" | of GPU peak: ", result.peakUtilizationTotalPct, "%");
+            main_detail::printMetric("\n    CPU: ", result.cpuGflops, " GFLOPS");
 #ifdef _WIN32
-            printMetric(" | of 1 CPU core peak: ",
+            main_detail::printMetric(" | of 1 CPU core peak: ",
                         result.cpuPcorePeakUtilizationPct, "%");
 #else
-            printMetric(" | of 1 P-core peak: ",
+            main_detail::printMetric(" | of 1 P-core peak: ",
                         result.cpuPcorePeakUtilizationPct, "%");
 #endif
-            printMetric("\n    CPU speedup (Kernel): ", result.speedupCPUKernel, "x");
-            printMetric(" | (Total): ", result.speedupCPUTotal, "x");
-            printMetric("\n    Naive speedup (Kernel): ", result.speedupNaiveKernel, "x");
-            printMetric(" | (Total): ", result.speedupNaiveTotal, "x");
-            printMetric("\n    Pageable speedup (Kernel): ", result.speedupPageableKernel, "x");
-            printMetric(" | (Total): ", result.speedupPageableTotal, "x");
+            main_detail::printMetric("\n    CPU speedup (Kernel): ", result.speedupCPUKernel, "x");
+            main_detail::printMetric(" | (Total): ", result.speedupCPUTotal, "x");
+            main_detail::printMetric("\n    Naive speedup (Kernel): ", result.speedupNaiveKernel, "x");
+            main_detail::printMetric(" | (Total): ", result.speedupNaiveTotal, "x");
+            main_detail::printMetric("\n    Pageable speedup (Kernel): ", result.speedupPageableKernel, "x");
+            main_detail::printMetric(" | (Total): ", result.speedupPageableTotal, "x");
             std::cout << '\n';
         }
     }

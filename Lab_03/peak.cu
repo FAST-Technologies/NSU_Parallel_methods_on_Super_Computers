@@ -20,11 +20,9 @@
 #include <algorithm>
 #include <cctype>
 #include <limits>
-#include <vector>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
-#include <string>
 #include <type_traits>
 #include <set>
 #include <utility>
@@ -32,7 +30,6 @@
 #include <sstream>
 
 #ifdef _WIN32
-#include <windows.h>
 #include <intrin.h>
 #endif
 
@@ -45,21 +42,11 @@
 #endif
 #endif
 
-namespace {
-
-/**
- * @brief Положительное число из переменной окружения либо fallback.
- *
- * @param name Имя переменной окружения.
- * @param fallback Значение, если переменная не задана или некорректна.
- * @return Разобранное положительное значение либо fallback.
- *
- * @note Нечисловой «мусор», незакрытый хвост и значения <= 0 отвергаются
- *       с предупреждением в stderr.
- */
-double envOr(const char* name, double fallback)
+namespace peak {
+namespace detail {
+[[nodiscard]] double envOr(std::string_view name, double fallback) noexcept
 {
-    const char* text = std::getenv(name);
+    const char* text = std::getenv(name.data());
     if (text == nullptr || *text == '\0') {
         return fallback;
     }
@@ -72,32 +59,7 @@ double envOr(const char* name, double fallback)
     return value;
 }
 
-/**
- * @brief FP32/FP64-ядра в одном SM по Compute Capability.
- *
- * CUDA Runtime не сообщает эти числа, они берутся из описаний архитектур NVIDIA:
- *
- * | CC | Архитектура | FP32/SM | FP64/SM |
- * |---|---|---|---|
- * | 5.x | Maxwell | 128 | 4 |
- * | 6.0 | GP100 | 64 | 32 |
- * | 6.x (кроме 6.0) | Pascal | 128 | 4 |
- * | 7.0 | GV100 | 64 | 32 |
- * | 7.5 | Turing | 64 | 2 |
- * | 8.0 | A100, A30 | 64 | 32 |
- * | 8.6 / 8.7 / 8.9 | Ampere GA10x, Orin, Ada | 128 | 2 |
- * | 9.x | Hopper | 128 | 64 |
- * | 12.0 | Blackwell (consumer) | 128 | 2 |
- *
- * @param major Старшая версия Compute Capability.
- * @param minor Младшая версия Compute Capability.
- * @param[out] fp32 Число FP32-ядер на SM.
- * @param[out] fp64 Число FP64-ядер на SM.
- *
- * @note Для неизвестной архитектуры остаются нули; значения можно
- *       переопределить через LAB_GPU_FP32_PER_SM / LAB_GPU_FP64_PER_SM.
- */
-void coresPerSM(int major, int minor, int& fp32, int& fp64)
+void coresPerSM(int major, int minor, int& fp32, int& fp64) noexcept
 {
     fp32 = 0;
     fp64 = 0;
@@ -116,15 +78,7 @@ void coresPerSM(int major, int minor, int& fp32, int& fp64)
 
 #ifdef _WIN32
 
-/**
- * @brief Сообщаемая базовая частота CPU в ГГц из Windows Registry.
- *
- * @return Частота в ГГц; 0.0, если определить не удалось.
- *
- * @note Значение Registry "~MHz" не является гарантированной
- *       максимальной Boost-частотой.
- */
-double cpuClockGHz()
+[[nodiscard]] double cpuClockGHz() noexcept
 {
     DWORD mhz = 0;
     DWORD size = sizeof(mhz);
@@ -137,28 +91,18 @@ double cpuClockGHz()
             nullptr,
             &mhz,
             &size) == ERROR_SUCCESS) {
-        return mhz / 1000.0;
+        return static_cast<double>(mhz) / 1000.0;
     }
 
-    return 0.0;
+    return peak::defaults::UNKNOWN_CLOCK;
 }
 
 #endif
 
-
-/**
- * @brief Определяет FP32 FLOP/cycle для известных AMD Zen.
- *
- * @return 32 для Zen 4, 64 для Zen 5,
- *         -1 для AMD с неизвестной моделью,
- *          0 для не-AMD или неподдерживаемой платформы.
- */
-int amdZenFp32FlopsPerCycle()
+[[nodiscard]] int amdZenFp32FlopsPerCycle() noexcept
 {
 #if defined(_MSC_VER)
-
     int regs[4] = {};
-
     __cpuid(regs, 0);
 
     char vendor[13] = {};
@@ -175,7 +119,6 @@ int amdZenFp32FlopsPerCycle()
         static_cast<unsigned int>(regs[0]);
 
 #elif defined(__x86_64__) || defined(__i386__)
-
     unsigned int eax = 0;
     unsigned int ebx = 0;
     unsigned int ecx = 0;
@@ -242,32 +185,14 @@ int amdZenFp32FlopsPerCycle()
          (model >= 0xD0 && model <= 0xD7))) {
         return 64;
     }
-
     return -1;
 }
 
 
-/**
- * @brief FP32-операций за такт на ядро по набору SIMD-инструкций.
- *
- * Оценка предполагает два векторных FMA-устройства на ядро:
- * - AVX-512: 2 x 16 lanes x 2 FLOP = 64;
- * - AVX2 + FMA: 2 x 8 lanes x 2 FLOP = 32;
- * - AVX (без FMA): 16;
- * - иначе (SSE): 8.
- *
- * @return Оценка FLOP/такт; 0 на не-x86 платформах.
- *
- * @note Детектирование выполняется на текущем ядре. Для E-core оценка
- *       может быть завышена — задавайте LAB_CPU_ECORE_FP32_FLOPS_PER_CYCLE.
- */
-
-int cpuFp32FlopsPerCycle()
+[[nodiscard]] int cpuFp32FlopsPerCycle() noexcept
 {
 #if defined(_MSC_VER)
-
     int regs[4] = {};
-
     __cpuid(regs, 0);
     const int maxLeaf = regs[0];
 
@@ -393,20 +318,12 @@ int cpuFp32FlopsPerCycle()
     if (avx) {
         return 16;
     }
-
     return 8;
 }
 
-/**
- * @brief Положительное целое из переменной окружения либо fallback.
- *
- * @param name Имя переменной окружения.
- * @param fallback Значение по умолчанию.
- * @return Значение в диапазоне [1, INT_MAX] либо fallback.
- */
-int envIntOr(const char* name, int fallback)
+[[nodiscard]] int envIntOr(std::string_view name, int fallback) noexcept
 {
-    const char* text = std::getenv(name);
+    const char* text = std::getenv(name.data());
     if (text == nullptr || *text == '\0') {
         return fallback;
     }
@@ -424,16 +341,9 @@ int envIntOr(const char* name, int fallback)
     return static_cast<int>(value);
 }
 
-/**
- * @brief Неотрицательный id логического CPU из переменной окружения либо fallback.
- *
- * @param name Имя переменной окружения.
- * @param fallback Значение по умолчанию (допускается -1 как «неизвестно»).
- * @return Id CPU; на Linux дополнительно ограничивается CPU_SETSIZE.
- */
-int envCpuIdOr(const char* name, int fallback)
+[[nodiscard]] int envCpuIdOr(std::string_view name, int fallback) noexcept
 {
-    const char* text = std::getenv(name);
+    const char* text = std::getenv(name.data());
 
     if (text == nullptr || *text == '\0') {
         return fallback;
@@ -463,26 +373,11 @@ int envCpuIdOr(const char* name, int fallback)
 
 #ifdef __linux__
 
-/**
- * @brief Читает частоту указанного логического CPU в ГГц.
- *
- * @details Сначала используется cpuinfo_max_freq из sysfs.
- *          Если файл недоступен, функция ищет cpu MHz именно
- *          для указанного processor в /proc/cpuinfo.
- *
- * @param cpuId Номер логического CPU.
- *
- * @return Максимальная частота из sysfs либо текущая частота
- *         из /proc/cpuinfo; 0.0, если определить не удалось.
- *
- * @note Значение из /proc/cpuinfo — текущая, а не максимальная
- *       частота. Она может меняться во время работы процессора.
- */
-double readCpuClockGHz(int cpuId, std::string& source)
+[[nodiscard]] double readCpuClockGHz(int cpuId, std::string& source) noexcept
 {
     source = "unknown";
     if (cpuId < 0) {
-        return 0.0;
+        return peak::defaults::UNKNOWN_CLOCK;
     }
 
     // Предпочтительный источник: максимальная частота из sysfs.
@@ -501,7 +396,7 @@ double readCpuClockGHz(int cpuId, std::string& source)
     // Резервный источник: текущая частота нужного CPU.
     std::ifstream cpuInfoFile("/proc/cpuinfo");
     if (!cpuInfoFile) {
-        return 0.0;
+        return peak::defaults::UNKNOWN_CLOCK;
     }
 
     std::string line;
@@ -543,46 +438,16 @@ double readCpuClockGHz(int cpuId, std::string& source)
             }
         }
     }
-    return 0.0;
+    return peak::defaults::UNKNOWN_CLOCK;
 }
 
 #endif
 
 #ifdef _WIN32
 
-/**
- * @brief Информация об одном логическом процессоре Windows.
- *
- * cpuId — порядковый номер логического CPU в результирующем списке.
- * group и processorNumber — реальные координаты Windows processor group.
- */
-struct WindowsCpuInfo {
-    int cpuId = -1;
-    WORD group = 0;
-    BYTE processorNumber = 0;
-};
-
-/**
- * @brief Топология Windows CPU.
- */
-struct WindowsCpuTopology {
-    std::vector<WindowsCpuInfo> logicalCpus;
-    int physicalCoreCount = 0;
-};
-
-/**
- * @brief Получает топологию физических и логических процессоров Windows.
- *
- * @details Использует GetLogicalProcessorInformationEx.
- *          Каждая запись RelationProcessorCore соответствует физическому
- *          ядру, а GroupMask содержит логические процессоры этого ядра.
- *
- * @return Топология CPU. Пустая структура при ошибке API.
- */
-WindowsCpuTopology readWindowsCpuTopology()
+[[nodiscard]] WindowsCpuTopology readWindowsCpuTopology() noexcept
 {
     WindowsCpuTopology result;
-
     DWORD bufferSize = 0;
 
     GetLogicalProcessorInformationEx(
@@ -678,23 +543,9 @@ WindowsCpuTopology readWindowsCpuTopology()
     return result;
 }
 
-/**
- * @brief Определяет пик CPU в Windows.
- *
- * @details Предполагается однородная топология CPU:
- *          все физические ядра имеют одинаковую архитектуру.
- *
- *          Частота по умолчанию берётся из Windows Registry (~MHz).
- *          Она является сообщаемой базовой частотой, а не гарантированной
- *          максимальной Turbo-частотой.
- *
- *          SIMD-возможности определяются через CPUID/XGETBV.
- *
- * @return Пик CPU в поле pCore. Поле eCore остаётся пустым.
- */
-CpuPeak detectWindowsCpuPeak()
+[[nodiscard]] peak::CpuPeak detectWindowsCpuPeak()
 {
-    CpuPeak peak;
+    peak::CpuPeak peakData;
 
     const WindowsCpuTopology topology =
         readWindowsCpuTopology();
@@ -706,20 +557,16 @@ CpuPeak detectWindowsCpuPeak()
             << "Warning: Windows CPU topology was not detected. "
             << "CPU theoretical peak is unavailable.\n";
 
-        return peak;
+        return peakData;
     }
 
-    CpuCorePeak& cpu = peak.pCore;
-
+    peak::CpuCorePeak& cpu = peakData.pCore;
     cpu.coreCount = topology.physicalCoreCount;
 
     // По умолчанию выбираем первый обнаруженный логический CPU.
     // LAB_CPU_PCORE_CPU позволяет выбрать другой порядковый номер.
     cpu.clockSource = "Windows Registry ~MHz";
-    cpu.cpuId = envCpuIdOr(
-        "LAB_CPU_PCORE_CPU",
-        topology.logicalCpus.front().cpuId
-    );
+    cpu.cpuId = envCpuIdOr(peak::env::CPU_PCORE_CPU, topology.logicalCpus.front().cpuId);
 
     if (cpu.cpuId >=
         static_cast<int>(topology.logicalCpus.size())) {
@@ -733,7 +580,7 @@ CpuPeak detectWindowsCpuPeak()
 
     // Windows Registry ~MHz — сообщаемая частота.
     cpu.clockGHz = envOr(
-        "LAB_CPU_PCORE_CLOCK_GHZ",
+        peak::env::CPU_PCORE_CLOCK_GHZ,
         cpuClockGHz()
     );
 
@@ -741,13 +588,13 @@ CpuPeak detectWindowsCpuPeak()
         cpuFp32FlopsPerCycle();
 
     cpu.fp32FlopsPerCycle = envIntOr(
-        "LAB_CPU_PCORE_FP32_FLOPS_PER_CYCLE",
+        peak::env::CPU_PCORE_FP32_FLOPS_PER_CYCLE,
         detectedFp32
     );
 
     // FP64/FP32 = 1/2 — модельное предположение.
     cpu.fp64FlopsPerCycle = envIntOr(
-        "LAB_CPU_PCORE_FP64_FLOPS_PER_CYCLE",
+        peak::env::CPU_PCORE_FP64_FLOPS_PER_CYCLE,
         cpu.fp32FlopsPerCycle / 2
     );
 
@@ -770,31 +617,15 @@ CpuPeak detectWindowsCpuPeak()
         cpu.aggregateFP64GFLOPS =
             cpu.peakFP64GFLOPS * cpu.coreCount;
     }
-    peak.hybridTopologyDetected = false;
-    return peak;
+    peakData.hybridTopologyDetected = false;
+    return peakData;
 }
 
 #endif
 
 #ifdef __linux__
 
-/** @brief Сведения о топологии конкретного логического CPU, прочитанные из sysfs. */
-struct CpuTopologyInfo {
-    int cpuId = -1;      ///< Номер логического CPU (cpuN).
-    int coreType = 0;    ///< Тип ядра: 1 = Atom/E-core, 2 = Core/P-core, 0 = неизвестно.
-    int packageId = 0;   ///< Номер физического сокета.
-    int coreId = -1;     ///< Id физического ядра внутри сокета; -1 — не прочитан.
-    double clockGHz = 0.0; ///< Максимальная или текущая резервная частота, ГГц.
-    std::string clockSource = "unknown";
-};
-
-/**
- * @brief Безопасно читает одно целое число из файла в sysfs.
- * @param path Путь к файлу.
- * @param[out] value Прочитанное значение.
- * @return true при успешном чтении; false, если файла нет или содержимое не число.
- */
-bool readIntFile(const std::filesystem::path& path, int& value)
+[[nodiscard]] bool readIntFile(const std::filesystem::path& path, int& value) noexcept
 {
     std::ifstream file(path);
     return static_cast<bool>(file >> value);
@@ -802,23 +633,7 @@ bool readIntFile(const std::filesystem::path& path, int& value)
 
 #ifdef __linux__
 
-/**
- * @brief Определяет тип ядра через Intel CPUID leaf 0x1A.
- *
- * @details CPUID.(EAX=1AH, ECX=0): EAX[31:24] содержит native model ID
- *          текущего ядра: 0x40 — Intel Core (P-core), 0x20 — Intel Atom
- *          (E-core). Leaf доступен на гибридных CPU (Alder Lake и новее).
- *
- *          CPUID возвращает данные того логического CPU, на котором
- *          выполняется инструкция, поэтому поток временно закрепляется на cpuId
- *          через sched_setaffinity; исходная маска обязательно
- *          восстанавливается.
- *
- * @param cpuId Номер логического CPU для опроса.
- * @return 2 — P-core, 1 — E-core, 0 — определить не удалось
- *         (не x86, leaf отсутствует, ошибка affinity).
- */
-int readIntelCoreTypeOnCpu(int cpuId)
+[[nodiscard]] int readIntelCoreTypeOnCpu(int cpuId) noexcept
 {
 #if defined(__x86_64__) || defined(__i386__)
 
@@ -855,10 +670,10 @@ int readIntelCoreTypeOnCpu(int cpuId)
         const unsigned int coreType = (eax >> 24) & 0xFF;
 
         if (coreType == 0x40) {
-            result = 2; // Intel Core / P-core
+            result = peak::defaults::CORE_TYPE_PCORE; // Intel Core / P-core
         }
         else if (coreType == 0x20) {
-            result = 1; // Intel Atom / E-core
+            result = peak::defaults::CORE_TYPE_ECORE; // Intel Atom / E-core
         }
     }
 
@@ -877,16 +692,7 @@ int readIntelCoreTypeOnCpu(int cpuId)
 
 #endif
 
-/**
- * @brief Определяет FP32 FLOP/cycle на конкретном логическом CPU.
- *
- * @details Временно закрепляет текущий поток на cpuId, выполняет CPUID
- *          и восстанавливает исходную affinity.
- *
- * @param cpuId Номер логического CPU.
- * @return FLOP/cycle либо 0, если определить не удалось.
- */
-int cpuFp32FlopsPerCycleOnCpu(int cpuId)
+[[nodiscard]] int cpuFp32FlopsPerCycleOnCpu(int cpuId) noexcept
 {
 #if defined(__x86_64__) || defined(__i386__)
 
@@ -913,11 +719,11 @@ int cpuFp32FlopsPerCycleOnCpu(int cpuId)
 
     const int coreType = readIntelCoreTypeOnCpu(cpuId);
 
-    if (coreType == 2) {
+    if (coreType == peak::defaults::CORE_TYPE_PCORE) {
         // Intel Core: P-core (Raptor Cove и аналогичные).
         result = 32;
     }
-    else if (coreType == 1) {
+    else if (coreType == peak::defaults::CORE_TYPE_ECORE) {
         // Intel Atom: E-core (Gracemont).
         result = 16;
     }
@@ -948,22 +754,9 @@ int cpuFp32FlopsPerCycleOnCpu(int cpuId)
 #endif
 }
 
-/**
- * @brief Считывает топологию всех логических CPU из sysfs.
- *
- * @details Обходит каталоги /sys/devices/system/cpu/cpuN (каталоги cpufreq,
- *          cpuidle и прочие служебные пропускаются по имени). Для каждого
- *          CPU читаются core_type, physical_package_id, core_id и частота.
- *          Если ядро не отдало core_type, тип определяется через CPUID
- *          leaf 0x1A с временной привязкой к этому CPU.
- *
- * @return Вектор сведений по каждому логическому CPU; пустой, если sysfs
- *         недоступен (например, в урезанных виртуальных окружениях).
- */
-std::vector<CpuTopologyInfo> readCpuTopology()
+[[nodiscard]] std::vector<CpuTopologyInfo> readCpuTopology() noexcept
 {
     std::vector<CpuTopologyInfo> result;
-
     const std::filesystem::path root("/sys/devices/system/cpu");
 
     if (!std::filesystem::exists(root)) {
@@ -993,7 +786,6 @@ std::vector<CpuTopologyInfo> readCpuTopology()
 
         // core_type может отсутствовать — это не причина пропускать CPU.
         readIntFile(topology / "core_type", info.coreType);
-
         readIntFile(topology / "physical_package_id", info.packageId);
         readIntFile(topology / "core_id", info.coreId);
 
@@ -1013,52 +805,28 @@ std::vector<CpuTopologyInfo> readCpuTopology()
     return result;
 }
 
-/**
- * @brief Собирает пик ядер (P или E) для Linux заданного типа из прочитанной топологии.
- *
- * @details Физические ядра дедуплицируются по паре (packageId, coreId):
- *          SMT-двойники одного ядра считаются один раз. Для закрепления
- *          бенчмарка выбирается логический CPU с наибольшей доступной частотой
- *          (из sysfs или, при его отсутствии, текущей частотой из
- *          /proc/cpuinfo; либо значение из env). FP64 FLOP/такт по умолчанию оценивается
- *          как половина FP32 — это модельное предположение, а не
- *          аппаратное измерение.
- *
- * @param topology Сведения обо всех логических CPU.
- * @param wantedCoreType Искомый тип: 2 — P-core, 1 — E-core.
- * @param cpuEnv Имя env-переменной для выбора логического CPU.
- * @param clockEnv Имя env-переменной частоты, ГГц.
- * @param fp32Env Имя env-переменной FP32 FLOP/такт.
- * @param fp64Env Имя env-переменной FP64 FLOP/такт.
- * @return Заполненная структура пика; нулевые поля, если ядер типа нет.
- */
-CpuCorePeak detectLinuxCoreType(
+[[nodiscard]] peak::CpuCorePeak detectLinuxCoreType(
     const std::vector<CpuTopologyInfo>& topology,
     int wantedCoreType,
-    const char* cpuEnv,
-    const char* clockEnv,
-    const char* fp32Env,
-    const char* fp64Env)
+    std::string_view cpuEnv,
+    std::string_view clockEnv,
+    std::string_view fp32Env,
+    std::string_view fp64Env)
 {
-    CpuCorePeak result;
+    peak::CpuCorePeak result;
     std::string bestClockSource = "unknown";
-
     std::set<std::pair<int, int>> physicalCores;
 
-    double bestClock = 0.0;
-    int bestCpu = -1;
+    double bestClock = peak::defaults::UNKNOWN_CLOCK;
+    int bestCpu = peak::defaults::UNKNOWN_CPU_ID;
 
     for (const auto& cpu : topology) {
-        if (cpu.coreType != wantedCoreType) {
-            continue;
-        }
+        if (cpu.coreType != wantedCoreType) continue;
 
-        // Учитываем только корректно прочитанные физические core_id.
         if (cpu.coreId >= 0) {
             physicalCores.insert({cpu.packageId, cpu.coreId});
         }
 
-        // Выбираем CPU даже тогда, когда частота не прочиталась.
         if (bestCpu < 0 || cpu.clockGHz > bestClock) {
             bestClock = cpu.clockGHz;
             bestCpu = cpu.cpuId;
@@ -1069,54 +837,33 @@ CpuCorePeak detectLinuxCoreType(
     result.coreCount = static_cast<int>(physicalCores.size());
     result.cpuId = envCpuIdOr(cpuEnv, bestCpu);
 
-    const char* clockOverride = std::getenv(clockEnv);
-
+    const char* clockOverride = std::getenv(clockEnv.data());
     if (clockOverride != nullptr && *clockOverride != '\0') {
         result.clockGHz = envOr(clockEnv, bestClock);
         result.clockSource = "environment";
-    }
-    else {
+    } else {
         result.clockGHz = bestClock;
         result.clockSource = bestClockSource;
     }
 
     const int detectedFp32 = cpuFp32FlopsPerCycleOnCpu(result.cpuId);
+    result.fp32FlopsPerCycle = envIntOr(fp32Env, detectedFp32);
+    result.fp64FlopsPerCycle = envIntOr(fp64Env, result.fp32FlopsPerCycle / 2);
 
-    result.fp32FlopsPerCycle =
-        envIntOr(fp32Env, detectedFp32);
-
-    // По умолчанию FP64 оценивается как половина FP32.
-    // Это модельное предположение, а не аппаратное измерение.
-    result.fp64FlopsPerCycle =
-        envIntOr(fp64Env, result.fp32FlopsPerCycle / 2);
-
-    result.peakFP32GFLOPS =
-        result.clockGHz * result.fp32FlopsPerCycle;
-
-    result.peakFP64GFLOPS =
-        result.clockGHz * result.fp64FlopsPerCycle;
-
-    result.aggregateFP32GFLOPS =
-        result.peakFP32GFLOPS * result.coreCount;
-
-    result.aggregateFP64GFLOPS =
-        result.peakFP64GFLOPS * result.coreCount;
+    result.peakFP32GFLOPS = result.clockGHz * static_cast<double>(result.fp32FlopsPerCycle);
+    result.peakFP64GFLOPS = result.clockGHz * static_cast<double>(result.fp64FlopsPerCycle);
+    result.aggregateFP32GFLOPS = result.peakFP32GFLOPS * static_cast<double>(result.coreCount);
+    result.aggregateFP64GFLOPS = result.peakFP64GFLOPS * static_cast<double>(result.coreCount);
 
     return result;
 }
 
 #endif
 
-} // namespace
+} // namespace detail
 
-/**
- * @brief Определяет теоретический пик GPU (реализация).
- *
- * @note Порядок: свойства устройства -> частота через атрибут ->
- *       coresPerSM по Compute Capability -> env-переопределения ->
- *       формула 2 x МГц x SM x ядра / 1e6 = TFLOPS.
- */
-GpuPeak detectGpuPeak(int device)
+
+[[nodiscard]] GpuPeak detectGpuPeak(int device)
 {
     cudaDeviceProp properties{};
     CUDA_CHECK(cudaGetDeviceProperties(&properties, device));
@@ -1124,77 +871,84 @@ GpuPeak detectGpuPeak(int device)
     int clockKHz = 0;
     CUDA_CHECK(cudaDeviceGetAttribute(&clockKHz, cudaDevAttrClockRate, device));
 
-    GpuPeak peak;
-    peak.smCount = properties.multiProcessorCount;
-    coresPerSM(properties.major, properties.minor, peak.fp32PerSM, peak.fp64PerSM);
+    GpuPeak peakData;
+    peakData.smCount = properties.multiProcessorCount;
+    detail::coresPerSM(
+        properties.major,
+        properties.minor,
+        peakData.fp32PerSM,
+        peakData.fp64PerSM
+    );
 
-    peak.fp32PerSM = static_cast<int>(envOr("LAB_GPU_FP32_PER_SM", peak.fp32PerSM));
-    peak.fp64PerSM = static_cast<int>(envOr("LAB_GPU_FP64_PER_SM", peak.fp64PerSM));
-    peak.clockMHz = envOr("LAB_GPU_CLOCK_MHZ", clockKHz / 1000.0);
+    peakData.fp32PerSM = static_cast<int>(
+        detail::envOr(env::GPU_FP32_PER_SM,
+                    static_cast<double>(peakData.fp32PerSM))
+    );
+
+    peakData.fp64PerSM = static_cast<int>(
+        detail::envOr(env::GPU_FP64_PER_SM,
+                    static_cast<double>(peakData.fp64PerSM))
+    );
+
+    peakData.clockMHz = detail::envOr(
+        env::GPU_CLOCK_MHZ,
+        static_cast<double>(clockKHz) / 1000.0
+    );
 
     // 2 операции (FMA) x МГц x SM x ядра = MFLOPS; / 1e6 = TFLOPS.
-    const double base = 2.0 * peak.clockMHz * peak.smCount / 1.0e6;
-    peak.peakFP32TFLOPS = base * peak.fp32PerSM;
-    peak.peakFP64TFLOPS = base * peak.fp64PerSM;
-    return peak;
+    const double base = 2.0 * peakData.clockMHz * static_cast<double>(peakData.smCount) / 1.0e6;
+    peakData.peakFP32TFLOPS = base * static_cast<double>(peakData.fp32PerSM);
+    peakData.peakFP64TFLOPS = base * static_cast<double>(peakData.fp64PerSM);
+    
+    return peakData;
 }
 
-/**
- * @brief Определяет топологию и теоретический пик CPU.
- *
- * @note Linux использует существующую реализацию sysfs + CPUID.
- *       Windows использует отдельную реализацию Windows API + CPUID.
- */
-CpuPeak detectCpuPeak()
+
+[[nodiscard]] CpuPeak detectCpuPeak()
 {
-    CpuPeak peak;
+    CpuPeak peakData;
 
 #ifdef _WIN32
 
-    return detectWindowsCpuPeak();
+    return detail::detectWindowsCpuPeak();
 
 #elif defined(__linux__)
-    const auto topology = readCpuTopology();
+
+    const auto topology = detail::readCpuTopology();
 
     if (!topology.empty()) {
-        peak.pCore = detectLinuxCoreType(
+        peakData.pCore = detail::detectLinuxCoreType(
             topology,
-            2,
-            "LAB_CPU_PCORE_CPU",
-            "LAB_CPU_PCORE_CLOCK_GHZ",
-            "LAB_CPU_PCORE_FP32_FLOPS_PER_CYCLE",
-            "LAB_CPU_PCORE_FP64_FLOPS_PER_CYCLE"
+            defaults::CORE_TYPE_PCORE,
+            env::CPU_PCORE_CPU,
+            env::CPU_PCORE_CLOCK_GHZ,
+            env::CPU_PCORE_FP32_FLOPS_PER_CYCLE,
+            env::CPU_PCORE_FP64_FLOPS_PER_CYCLE
         );
 
-        peak.eCore = detectLinuxCoreType(
+        peakData.eCore = detail::detectLinuxCoreType(
             topology,
-            1,
-            "LAB_CPU_ECORE_CPU",
-            "LAB_CPU_ECORE_CLOCK_GHZ",
-            "LAB_CPU_ECORE_FP32_FLOPS_PER_CYCLE",
-            "LAB_CPU_ECORE_FP64_FLOPS_PER_CYCLE"
+            defaults::CORE_TYPE_ECORE,
+            env::CPU_ECORE_CPU,
+            env::CPU_ECORE_CLOCK_GHZ,
+            env::CPU_ECORE_FP32_FLOPS_PER_CYCLE,
+            env::CPU_ECORE_FP64_FLOPS_PER_CYCLE
         );
 
-        peak.hybridTopologyDetected =
-            peak.pCore.coreCount > 0 &&
-            peak.eCore.coreCount > 0;
+        peakData.hybridTopologyDetected =
+            peakData.pCore.coreCount > 0 && peakData.eCore.coreCount > 0;
 
-        if (!peak.hybridTopologyDetected) {
-            std::cerr
-                << "Warning: CPU topology was only partially detected "
-                << "or could not be classified. "
-                << "P-core count: " << peak.pCore.coreCount
-                << ", E-core count: " << peak.eCore.coreCount
-                << '\n';
+        if (!peakData.hybridTopologyDetected) {
+            std::cerr << "Warning: CPU topology was only partially detected or could not be classified. "
+                      << "P-core count: " << peakData.pCore.coreCount
+                      << ", E-core count: " << peakData.eCore.coreCount << '\n';
         }
 
-        // Не подменяем неизвестную топологию фиктивным одним P-core.
-        return peak;
+        return peakData;
     }
 #endif
-    std::cerr
-        << "Warning: CPU topology was not detected. "
-        << "CPU core counts and aggregate CPU peak are unavailable.\n";
-
-    return peak;
+    std::cerr << "Warning: CPU topology was not detected. CPU core counts and aggregate CPU peak are unavailable.\n";
+    return peakData;
 }
+
+} // namespace peak

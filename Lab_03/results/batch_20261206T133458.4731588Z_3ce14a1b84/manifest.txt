@@ -1,0 +1,86 @@
+﻿Batch ID: 20261206T133458.4731588Z_3ce14a1b84
+UTC start: 20261206T133458.4731588Z
+Hostname: FASTDEVELOPMENT
+Script directory: C:\Users\89137\test_projects\NSU_Parallel_methods_on_Super_Computers\Lab_03
+Operating system: Microsoft Windows NT 10.0.26300.0
+PowerShell version: 5.1.26100.10068
+
+Precision configurations:
+  float: MATRIX_USE_DOUBLE=OFF
+  double: MATRIX_USE_DOUBLE=ON
+
+Matrix sizes: 128 256 512 1024 2048 4096 8192
+Block sizes: 2 4 8 16 32
+
+cuBLAS policy:
+  Enabled only for TILE_SIZE=32.
+  LAB_SKIP_CUBLAS=1 for all other block sizes.
+  cuBLAS result Block field: 0.
+SKIP_BUILD: False
+CMAKE_ARGS: default
+
+Build directories:
+  float, BS=2 : build-float-b2
+  float, BS=4 : build-float-b4
+  float, BS=8 : build-float-b8
+  float, BS=16 : build-float-b16
+  float, BS=32 : build-float-b32
+  double, BS=2 : build-double-b2
+  double, BS=4 : build-double-b4
+  double, BS=8 : build-double-b8
+  double, BS=16 : build-double-b16
+  double, BS=32 : build-double-b32
+
+NUM_WARMUP and NUM_REPEATS:
+  See config.hpp in the source tree.
+
+Git commit:
+cc7be72ea2b316e0bc677cb2e2b97e5867a33219
+
+Git status:
+ M ../.gitignore
+ M ../Lab_02/visual_scripts/visualisations/seaborn_hybrid_metrics_NKS.png
+ M ../Lab_02/visual_scripts/visualisations/seaborn_hybrid_time_sorted_NKS.png
+ M ../Lab_02/visual_scripts/visualisations/seaborn_pure_mpi_NKS.png
+ M README.md
+ D README_OLD.md
+ M benchmark.cu
+ M benchmark.hpp
+ M main.cu
+ M matrix_kernels.cu
+ M matrix_kernels.hpp
+ M peak.cu
+ M peak.hpp
+?? cuda_lab3_single_f32_b32_N1024.csv
+?? main_utils.hpp
+?? profiling/
+?? results/batch_20261206T093804.9696416Z_3f83ad0708/
+?? results/batch_20261206T093906.7959445Z_5c5dbedb13/
+?? results/batch_20261206T094043.2852853Z_aa0fcb5d95/
+?? results/batch_20261206T094314.9547845Z_8977c6985a/
+?? results/batch_20261206T094357.7363303Z_c3610d916e/
+?? results/batch_20261206T095717.7103831Z_1bd88f2d63/
+?? results/batch_20261206T101013.3370355Z_8522166cb4/
+?? results/batch_20261206T103453.1533573Z_de5f0c6394/
+?? visual_scripts/compare_platforms.py
+?? visualisations/summary/f32_Pageable_NVIDIA_GeForce_RTX_5060_Ti/
+?? visualisations/summary/f32_Pageable_Streams_NVIDIA_GeForce_RTX_5060_Ti/
+?? visualisations/summary/f32_Pinned_NVIDIA_GeForce_RTX_5060_Ti/
+?? visualisations/summary/f32_Pinned_Streams_NVIDIA_GeForce_RTX_5060_Ti/
+?? visualisations/summary/f32_Unified_Managed_NVIDIA_GeForce_RTX_5060_Ti/
+?? visualisations/summary/f64_Pageable_NVIDIA_GeForce_RTX_5060_Ti/
+?? visualisations/summary/f64_Pageable_Streams_NVIDIA_GeForce_RTX_5060_Ti/
+?? visualisations/summary/f64_Pinned_NVIDIA_GeForce_RTX_5060_Ti/
+?? visualisations/summary/f64_Pinned_Streams_NVIDIA_GeForce_RTX_5060_Ti/
+?? visualisations/summary/f64_Unified_Managed_NVIDIA_GeForce_RTX_5060_Ti/
+
+Source file checksums:
+530c07cca71868a10f0ed227af2c3b02d895dbd91b1c8521b2b236ecd94be85c  benchmark.ps1
+31b2f994962821641d672ad1d06401eb37ea697550700a46fe09d133b517e87c  benchmark.sh
+ffe817519b4d1628a0b46fae53fe9a38f84eeed1f5a589a6d4d871b33a10e74f  CMakeLists.txt
+f9c619ee8a97438d4714a1e84837e10fcd4aae4a5339286c51a7d2d97f999d43  config.hpp
+cc1d4a46d3c95681411a50e7fe0d6ff65d8d17fb826123cd13c116d461c5d802  main.cu
+17c9ffffa3bbcc11f2999550ef1851ee8d950f271f240084df1ae3b1a566fe45  benchmark.cu
+a8574c5f242ff12654b29b4b8e23376446cdded0099f4bf808ba433d212451ca  peak.cu
+c9a32d4876594d38f38d35145b9dafec63ee2ec14a0985d6610cac9c9fbb5fdc  peak.hpp
+float BS=2 actual matrix sizes: 128 256 512 1024 2048 4096 8192

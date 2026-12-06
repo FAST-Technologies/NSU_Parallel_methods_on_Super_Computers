@@ -14,27 +14,6 @@
 
 #include "matrix_kernels.hpp"
 
-#include <cmath>
-#include <cstdlib>
-#include <iostream>
-#include <limits>
-#include <stdexcept>
-#include <type_traits>
-#include <algorithm>
-#include <cstdint>
-
-// ============================================================
-// 1. Наивный алгоритм (Global Memory)
-// ============================================================
-
-/**
- * @brief Наивное умножение: один поток — один элемент C (реализация).
- *
- * @note Индексация row-major; параметр rows позволяет обрабатывать
- *       отдельный блок строк при потоковом выполнении. Ранний return
- *       для выходящих за границы потоков безопасен: ядро не использует
- *       __syncthreads.
- */
 __global__ void matrixMultNaive(
     const BASE_TYPE* A,
     const BASE_TYPE* B,
@@ -58,18 +37,6 @@ __global__ void matrixMultNaive(
     C[localRow * N + col] = sum;
 }
 
-// ============================================================
-// 2. Блочный алгоритм (Dynamic Shared Memory)
-// ============================================================
-
-/**
- * @brief Блочное умножение с динамической shared memory (реализация).
- *
- * @note extern __shared__ массив делится на два тайла: shared_A и
- *       shared_B со смещением tileSize^2. Сторона тайла берётся из
- *       blockDim.x, поэтому блок обязан быть квадратным. Граничные
- *       элементы заполняются нулями (zero-padding).
- */
 __global__ void matrixMultTiledDynamic(
     const BASE_TYPE* A,
     const BASE_TYPE* B,
@@ -131,17 +98,6 @@ __global__ void matrixMultTiledDynamic(
     }
 }
 
-// ============================================================
-// 3. Инициализация матриц
-// ============================================================
-
-/**
- * @brief Заполняет матрицу псевдослучайными значениями (реализация).
- *
- * @note Диапазон [-5, 5]; при несоответствии размера вектора N * N
- *       выполняется resize. Генератор — стандартный rand(), seed
- *       задаётся вызывающей стороной.
- */
 void initMatrix(std::vector<BASE_TYPE>& mat, int N) {
     if (N <= 0) {
         throw std::invalid_argument(
@@ -168,124 +124,111 @@ void initMatrix(std::vector<BASE_TYPE>& mat, int N) {
 }
 
 // ============================================================
-// 4. Проверка результатов
+// Вспомогательные функции проверки результатов
 // ============================================================
-namespace {
 
-/** @brief Машинный эпсилон BASE_TYPE (FLT_EPSILON / DBL_EPSILON). */
-constexpr double kMachineEpsilon =
-    std::is_same_v<BASE_TYPE, float>
-        ? 1.1920928955078125e-7
-        : 2.2204460492503131e-16;
+namespace detail {
 
-/** @brief Эмпирический запас к теоретической оценке погрешности. */
-constexpr double kToleranceSafetyFactor = 8.0;
-
-/**
- * @brief Абсолютный допуск сравнения результата с эталоном.
- *
- * @details tol = 8 * eps * sqrt(N) * max(RMS, 1).
- *          Погрешность скалярного произведения длины N растёт примерно
- *          как eps * sqrt(N) * масштаб значений; RMS эталона задаёт
- *          масштаб, max(..., 1) защищает от вырожденных (нулевых) матриц,
- *          множитель 8 покрывает различия порядков суммирования
- *          (GPU FMA, блочные схемы, cuBLAS).
- *
- * @param referenceRms Среднеквадратичное значение эталонной матрицы.
- * @param N Длина скалярного произведения (размер матрицы).
- * @return Абсолютный допуск для поэлементного сравнения.
- */
-double verificationTolerance(double referenceRms, int N)
-{
+double verificationTolerance(double referenceRms, int N) {
     return kToleranceSafetyFactor
          * kMachineEpsilon
          * std::sqrt(static_cast<double>(N))
          * std::max(referenceRms, 1.0);
 }
 
-/**
- * @brief Проверяет полные строки результата: первую, среднюю, последнюю
- *        и границы чанков потоковых стратегий.
- *
- * @details Эталон строки считается в double по схеме строка A x B с проходом
- *          по строкам B (последовательный доступ), O(N^2) на строку.
- *          Границы чанков вычисляются по NUM_STREAMS так же, как
- *          в runStreaming.
- *
- * @param result Результат GPU-умножения.
- * @param A Исходная матрица A.
- * @param B Исходная матрица B.
- * @param N Размер стороны матриц.
- * @return true, если все проверенные строки укладываются в допуск.
- */
 bool verifyRows(
     const std::vector<BASE_TYPE>& result,
     const std::vector<BASE_TYPE>& A,
     const std::vector<BASE_TYPE>& B,
-    int N)
-{
+    int N
+) {
     std::vector<int> rows = {0, N / 2, N - 1};
+
     const int chunk = (N + NUM_STREAMS - 1) / NUM_STREAMS;
+
     for (int c = 0; c < NUM_STREAMS; ++c) {
         const int first = c * chunk;
-        if (first >= N) break;
+
+        if (first >= N) {
+            break;
+        }
+
         rows.push_back(first);
         rows.push_back(std::min(N, first + chunk) - 1);
     }
+
     std::sort(rows.begin(), rows.end());
-    rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
+    rows.erase(
+        std::unique(rows.begin(), rows.end()),
+        rows.end()
+    );
 
     const std::size_t n = static_cast<std::size_t>(N);
+
     std::vector<std::vector<double>> reference;
     reference.reserve(rows.size());
+
     double sumSq = 0.0;
 
     for (int row : rows) {
         std::vector<double> acc(n, 0.0);
+
         for (std::size_t k = 0; k < n; ++k) {
             const double a = static_cast<double>(
-                A[static_cast<std::size_t>(row) * n + k]);
+                A[static_cast<std::size_t>(row) * n + k]
+            );
+
             const BASE_TYPE* bRow = B.data() + k * n;
+
             for (std::size_t col = 0; col < n; ++col) {
                 acc[col] += a * static_cast<double>(bRow[col]);
             }
         }
-        for (double v : acc) sumSq += v * v;
+
+        for (double v : acc) {
+            sumSq += v * v;
+        }
+
         reference.push_back(std::move(acc));
     }
 
     const double rms = std::sqrt(
-        sumSq / (static_cast<double>(rows.size()) * static_cast<double>(n)));
+        sumSq /
+        (static_cast<double>(rows.size()) * static_cast<double>(n))
+    );
+
     const double tolerance = verificationTolerance(rms, N);
 
     for (std::size_t r = 0; r < rows.size(); ++r) {
         for (std::size_t col = 0; col < n; ++col) {
             const double gpu = static_cast<double>(
-                result[static_cast<std::size_t>(rows[r]) * n + col]);
-            const double diff = std::fabs(gpu - reference[r][col]);
+                result[static_cast<std::size_t>(rows[r]) * n + col]
+            );
+
+            const double diff = std::fabs(
+                gpu - reference[r][col]
+            );
+
             if (!(diff <= tolerance)) {
-                std::cerr << "Row verification failed at (" << rows[r] << ", "
-                          << col << "): result = " << gpu
-                          << ", reference = " << reference[r][col]
-                          << ", difference = " << diff
-                          << ", tolerance = " << tolerance << '\n';
+                std::cerr
+                    << "Row verification failed at ("
+                    << rows[r] << ", " << col
+                    << "): result = " << gpu
+                    << ", reference = " << reference[r][col]
+                    << ", difference = " << diff
+                    << ", tolerance = " << tolerance
+                    << '\n';
+
                 return false;
             }
         }
     }
+
     return true;
 }
 
-} // namespace
+} // namespace detail
 
-
-/**
- * @brief Полное поэлементное сравнение с эталоном (реализация).
- *
- * @note Два прохода: первый проверяет конечность и накапливает RMS
- *       эталона, второй сравнивает с допуском verificationTolerance.
- *       О первом несовпадении сообщается в stderr.
- */
 bool verifyResult(
     const std::vector<BASE_TYPE>& result,
     const std::vector<BASE_TYPE>& reference,
@@ -319,6 +262,7 @@ bool verifyResult(
             std::cerr
                 << "Verification failed: non-finite value at index "
                 << i << '\n';
+
             return false;
         }
 
@@ -329,7 +273,7 @@ bool verifyResult(
         std::sqrt(referenceSumSq / static_cast<double>(expectedSize));
 
     const double tolerance =
-        verificationTolerance(referenceRms, N);
+        detail::verificationTolerance(referenceRms, N);
 
     for (std::size_t i = 0; i < expectedSize; ++i) {
         const double gpuValue =
@@ -357,15 +301,6 @@ bool verifyResult(
     return true;
 }
 
-/**
- * @brief Выборочная проверка с независимым CPU-эталоном (реализация).
- *
- * @note Точки проверки: четыре угла матрицы (ловят ошибки индексации)
- *       плюс детерминированная псевдослучайная выборка на LCG с
- *       константами из Numerical Recipes — воспроизводима между запусками.
- *       Допуск считается по RMS выборки. В конце вызывается verifyRows
- *       для полных строк на границах чанков.
- */
 bool verifySampled(
     const std::vector<BASE_TYPE>& result,
     const std::vector<BASE_TYPE>& A,
@@ -393,6 +328,7 @@ bool verifySampled(
             std::cerr
                 << "Verification failed: non-finite result at index "
                 << i << '\n';
+
             return false;
         }
     }
@@ -432,7 +368,7 @@ bool verifySampled(
     std::vector<double> referenceValues(points.size());
     double referenceSumSq = 0.0;
 
-    // Независимый CPU-эталон
+    // Независимый CPU-эталон.
     for (std::size_t p = 0; p < points.size(); ++p) {
         const int row = points[p].row;
         const int col = points[p].col;
@@ -457,6 +393,7 @@ bool verifySampled(
             std::cerr
                 << "Verification failed: non-finite CPU reference at ("
                 << row << ", " << col << ")\n";
+
             return false;
         }
 
@@ -470,7 +407,7 @@ bool verifySampled(
         );
 
     const double tolerance =
-        verificationTolerance(referenceRms, N);
+        detail::verificationTolerance(referenceRms, N);
 
     for (std::size_t p = 0; p < points.size(); ++p) {
         const int row = points[p].row;
@@ -500,20 +437,9 @@ bool verifySampled(
         }
     }
 
-    return verifyRows(result, A, B, N);
+    return detail::verifyRows(result, A, B, N);
 }
 
-// ============================================================
-// 5. Последовательное умножение матриц на CPU
-// ============================================================
-
-/**
- * @brief Последовательное CPU-умножение для эталона (реализация).
- *
- * @note Порядок циклов i-j-k, накопление в double. Доступ к B идёт
- *       по столбцам (не кэш-оптимально) — приемлемо для эталона,
- *       который считается только при N <= 1024.
- */
 void computeCPU(
     const std::vector<BASE_TYPE>& A,
     const std::vector<BASE_TYPE>& B,
@@ -531,7 +457,6 @@ void computeCPU(
 
     if (A.size() != expectedSize ||
         B.size() != expectedSize) {
-
         throw std::invalid_argument(
             "Input matrix size mismatch"
         );
