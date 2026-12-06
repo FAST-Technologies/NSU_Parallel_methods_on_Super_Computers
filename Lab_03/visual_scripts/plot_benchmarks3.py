@@ -1,155 +1,199 @@
-import os
-import pandas as pd
+#!/usr/bin/env python3
+"""CSV plotting utilities for CUDA Lab 03.
+
+Only verified successful benchmark rows are used for performance plots.
+Empty CSV cells remain NaN and are not interpreted as zero.
+"""
+
+from pathlib import Path
+import argparse
+import re
+import sys
+
 import matplotlib.pyplot as plt
-import seaborn as sns
 import numpy as np
+import pandas as pd
 
-# Настройки шрифтов и стиля для профессионального вида
-plt.rcParams['font.sans-serif'] = ['DejaVu Sans', 'Arial', 'Liberation Sans']
-plt.rcParams['axes.unicode_minus'] = False
-sns.set_theme(style="whitegrid", palette="deep", font="DejaVu Sans")
-plt.rcParams['figure.dpi'] = 150
-plt.rcParams['savefig.dpi'] = 300
+plt.rcParams.update({
+    "font.sans-serif": ["DejaVu Sans", "Arial", "Liberation Sans"],
+    "axes.unicode_minus": False,
+    "figure.dpi": 130,
+    "savefig.dpi": 250,
+    "axes.grid": True,
+    "grid.alpha": 0.3,
+    "grid.linestyle": "--",
+})
 
-DIRECTORY = "visualisations"
-os.makedirs(DIRECTORY, exist_ok=True)
-
-# ==============================================================================
-# ДАННЫЕ ЭКСПЕРИМЕНТА 1 (Блок 16x16 как наиболее сбалансированный)
-# ==============================================================================
-N_sizes = [256, 512, 1024, 2048, 4096, 8192]
-
-# Данные для Windows (RTX 5060 Ti, Blackwell)
-data_win = {
-    'N': N_sizes,
-    'Naive': [0.170, 0.294, 1.527, 11.323, 92.000, 742.234],
-    'Tiled Static': [0.173, 0.285, 1.228, 8.461, 68.598, 549.468],
-    'Tiled Dynamic': [0.062, 0.237, 1.571, 12.346, 99.035, 797.006],
-    'cuBLAS': [0.053, 0.031, 0.157, 1.065, 8.152, 62.865],
-    'Speedup Static': [0.98, 1.03, 1.24, 1.34, 1.34, 1.35],
-    'Speedup Dynamic': [2.74, 1.24, 0.97, 0.92, 0.93, 0.93],
-    'Speedup cuBLAS': [3.21, 9.48, 9.73, 10.63, 11.29, 11.81],
-    'Efficiency Static': [0.38, 0.40, 0.49, 0.52, 0.52, 0.53],
-    'Efficiency Dynamic': [1.07, 0.49, 0.38, 0.36, 0.36, 0.36]
+REQUIRED = {
+    "N", "Block", "Precision", "Strategy", "Algorithm", "Status", "Verified",
+    "GPU_Name", "H2D_ms", "Kernel_ms", "D2H_ms", "TotalMedian_ms",
+    "SpeedupNaiveKernel", "SpeedupNaiveTotal",
+    "SpeedupPageableKernel", "SpeedupPageableTotal",
+    "SpeedupCPUKernel", "SpeedupCPUTotal",
+    "GFLOPS_Kernel", "GFLOPS_Total", "TFLOPS_Kernel", "TFLOPS_Total",
+    "PeakUtilizationKernel_pct", "PeakUtilizationTotal_pct",
 }
-df_win = pd.DataFrame(data_win)
 
-# Данные для Linux Server (RTX 4000 SFF Ada)
-data_linux = {
-    'N': N_sizes,
-    'Naive': [0.402, 0.598, 2.168, 14.831, 124.803, 1107.796],
-    'Tiled Static': [0.037, 0.198, 1.422, 11.139, 101.827, 842.657],
-    'Tiled Dynamic': [0.051, 0.287, 2.097, 16.470, 136.733, 1133.926],
-    'cuBLAS': [0.019, 0.060, 0.200, 1.266, 9.375, 112.562],
-    'Speedup Static': [10.86, 3.02, 1.52, 1.33, 1.23, 1.31],
-    'Speedup Dynamic': [7.88, 2.08, 1.03, 0.90, 0.91, 0.98],
-    'Speedup cuBLAS': [21.16, 9.97, 10.84, 11.71, 13.31, 9.84],
-    'Efficiency Static': [4.24, 1.18, 0.60, 0.52, 0.48, 0.51],
-    'Efficiency Dynamic': [3.08, 0.81, 0.40, 0.35, 0.36, 0.38]
-}
-df_linux = pd.DataFrame(data_linux)
+NUMERIC = [
+    "N", "Block", "H2D_ms", "Kernel_ms", "D2H_ms", "TotalMedian_ms",
+    "SpeedupNaiveKernel", "SpeedupNaiveTotal",
+    "SpeedupPageableKernel", "SpeedupPageableTotal",
+    "SpeedupCPUKernel", "SpeedupCPUTotal",
+    "GFLOPS_Kernel", "GFLOPS_Total", "TFLOPS_Kernel", "TFLOPS_Total",
+    "PeakUtilizationKernel_pct", "PeakUtilizationTotal_pct",
+]
 
-# ==============================================================================
-# 1. Время выполнения (Логарифмическая шкала)
-# ==============================================================================
-def plot_time_comparison(df, platform_name, filename_suffix):
-    plt.figure(figsize=(12, 7))
-    methods = ['Naive', 'Tiled Static', 'Tiled Dynamic', 'cuBLAS']
-    colors = ['#C73E1D', '#F18F01', '#A23B72', '#2E86AB']
-    
-    for method, color in zip(methods, colors):
-        sns.lineplot(data=df, x='N', y=method, marker='o', markersize=8,
-                     linewidth=2.5, color=color, label=method)
+def safe_name(value):
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", str(value)).strip("_") or "unknown"
 
-    plt.title(f'Время выполнения умножения матриц ({platform_name}, блок 16×16)', fontsize=16, fontweight='bold', pad=15)
-    plt.xlabel('Размер матрицы (N × N)', fontsize=12)
-    plt.ylabel('Время (мс, логарифмическая шкала)', fontsize=12)
-    plt.xticks(df['N'])
-    plt.yscale('log')
-    plt.legend(title='Метод вычисления', fontsize=11, title_fontsize=12)
-    plt.grid(True, which="both", ls="--", alpha=0.7)
-    plt.tight_layout()
-    
-    filename = f"{DIRECTORY}/time_comparison_{filename_suffix}.png"
-    plt.savefig(filename, bbox_inches='tight')
-    plt.close()
-    print(f"✓ Сохранен: {filename}")
+def load_csv(path):
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"CSV file not found: {path}")
+    df = pd.read_csv(path, skipinitialspace=True)
+    df.columns = df.columns.str.strip()
+    missing = REQUIRED - set(df.columns)
+    if missing:
+        raise ValueError(f"{path}: missing CSV columns: {', '.join(sorted(missing))}")
 
-# ==============================================================================
-# 2. Ускорение (Speedup) относительно Naive
-# ==============================================================================
-def plot_speedup(df, platform_name, filename_suffix):
-    fig, ax = plt.subplots(figsize=(12, 6))
-    x = np.arange(len(df['N']))
-    width = 0.25
+    for column in NUMERIC:
+        df[column] = pd.to_numeric(df[column], errors="coerce")
 
-    rects1 = ax.bar(x - width, df['Speedup Static'], width, label='Tiled Static', color='#F18F01')
-    rects2 = ax.bar(x, df['Speedup Dynamic'], width, label='Tiled Dynamic', color='#A23B72')
-    rects3 = ax.bar(x + width, df['Speedup cuBLAS'], width, label='cuBLAS', color='#2E86AB')
+    # Accept both the C++ true/false output and common CSV boolean spellings.
+    verified = df["Verified"].astype(str).str.strip().str.lower().isin(
+        {"true", "1", "yes"}
+    )
+    status_ok = df["Status"].astype(str).str.strip().str.upper().eq("OK")
+    df["_valid"] = verified & status_ok
+    df["_source"] = path.stem
+    return df
 
-    ax.axhline(1.0, color='black', linestyle='--', linewidth=1.5, alpha=0.6, label='Базовая линия (S=1)')
-    
-    ax.set_title(f'Ускорение относительно Naive ({platform_name}, блок 16×16)', fontsize=16, fontweight='bold', pad=15)
-    ax.set_xlabel('Размер матрицы (N)', fontsize=12)
-    ax.set_ylabel('Ускорение (раз)', fontsize=12)
-    ax.set_xticks(x)
-    ax.set_xticklabels(df['N'])
-    ax.legend(fontsize=11)
+def finish_plot(fig, output, title):
+    fig.suptitle(title, fontsize=13, fontweight="bold")
+    fig.tight_layout()
+    fig.savefig(output, bbox_inches="tight")
+    plt.close(fig)
+    print(f"Saved: {output}")
 
-    ax.bar_label(rects1, padding=3, fontsize=9, fmt='%.2fx')
-    ax.bar_label(rects2, padding=3, fontsize=9, fmt='%.2fx')
-    ax.bar_label(rects3, padding=3, fontsize=9, fmt='%.1fx')
-    plt.tight_layout()
-    
-    filename = f"{DIRECTORY}/speedup_{filename_suffix}.png"
-    plt.savefig(filename, bbox_inches='tight')
-    plt.close()
-    print(f"✓ Сохранен: {filename}")
+def plot_metric(group, metric, ylabel, title, output, log_y=False, source_legend=False):
+    data = group[group[metric].notna() & (group[metric] > 0)].copy()
+    if data.empty:
+        return False
 
-# ==============================================================================
-# 3. Эффективность параллельных вычислений (E = S / P * 100%)
-# ==============================================================================
-def plot_efficiency(df, platform_name, filename_suffix):
-    plt.figure(figsize=(12, 6))
-    
-    sns.lineplot(data=df, x='N', y='Efficiency Static', marker='s', markersize=8,
-                 linewidth=2.5, color='#F18F01', label='Tiled Static')
-    sns.lineplot(data=df, x='N', y='Efficiency Dynamic', marker='^', markersize=8,
-                 linewidth=2.5, color='#A23B72', label='Tiled Dynamic')
+    fig, ax = plt.subplots(figsize=(11, 6))
+    data = data.sort_values("N")
+    for (algorithm, source), part in data.groupby(["Algorithm", "_source"], sort=False):
+        label = f"{algorithm} [{source}]" if source_legend else str(algorithm)
+        ax.plot(part["N"], part[metric], marker="o", linewidth=2, label=label)
 
-    plt.title(f'Эффективность CUDA-ядер ({platform_name}, блок 16×16)', fontsize=16, fontweight='bold', pad=15)
-    plt.xlabel('Размер матрицы (N × N)', fontsize=12)
-    plt.ylabel('Эффективность (%)', fontsize=12)
-    plt.xticks(df['N'])
-    plt.legend(fontsize=11, title='Метод')
-    plt.grid(True, ls="--", alpha=0.7)
-    plt.tight_layout()
-    
-    filename = f"{DIRECTORY}/efficiency_{filename_suffix}.png"
-    plt.savefig(filename, bbox_inches='tight')
-    plt.close()
-    print(f"✓ Сохранен: {filename}")
+    ax.set_xlabel("Matrix size N")
+    ax.set_ylabel(ylabel)
+    ax.set_title(title)
+    ax.set_xticks(sorted(data["N"].dropna().unique()))
+    if log_y:
+        ax.set_yscale("log")
+    ax.legend(fontsize=8, ncol=2)
+    finish_plot(fig, output, title)
+    return True
 
-# ==============================================================================
-# Главный запуск
-# ==============================================================================
+def plot_group(group, output_dir, group_label, source_legend=False):
+    output_dir.mkdir(parents=True, exist_ok=True)
+    title_suffix = group_label
+
+    plots = [
+        ("Kernel_ms", "Time (ms)", "Kernel execution time", "time_kernel", True),
+        ("TotalMedian_ms", "Time (ms)", "Total execution time (median)", "time_total", True),
+        ("SpeedupNaiveKernel", "Speedup (×)", "Speedup vs Naive — Kernel", "speedup_naive_kernel", False),
+        ("SpeedupNaiveTotal", "Speedup (×)", "Speedup vs Naive — Total", "speedup_naive_total", False),
+        ("SpeedupPageableKernel", "Speedup (×)", "Speedup vs Pageable — Kernel", "speedup_pageable_kernel", False),
+        ("SpeedupPageableTotal", "Speedup (×)", "Speedup vs Pageable — Total", "speedup_pageable_total", False),
+        ("SpeedupCPUKernel", "Speedup (×)", "Speedup vs CPU — Kernel", "speedup_cpu_kernel", False),
+        ("SpeedupCPUTotal", "Speedup (×)", "Speedup vs CPU — Total", "speedup_cpu_total", False),
+        ("GFLOPS_Kernel", "GFLOPS", "GPU throughput — Kernel", "gflops_kernel", True),
+        ("GFLOPS_Total", "GFLOPS", "Effective throughput — Total", "gflops_total", True),
+        ("TFLOPS_Kernel", "TFLOPS", "GPU throughput — Kernel", "tflops_kernel", True),
+        ("TFLOPS_Total", "TFLOPS", "Effective throughput — Total", "tflops_total", True),
+        ("PeakUtilizationKernel_pct", "Peak utilization (%)", "Theoretical GPU peak utilization — Kernel", "peak_utilization_kernel", False),
+        ("PeakUtilizationTotal_pct", "Peak utilization (%)", "Theoretical GPU peak utilization — Total", "peak_utilization_total", False),
+    ]
+
+    made = 0
+    for metric, ylabel, title, suffix, log_y in plots:
+        filename = output_dir / f"{suffix}.png"
+        if plot_metric(
+            group, metric, ylabel, f"{title} ({title_suffix})",
+            filename, log_y=log_y, source_legend=source_legend
+        ):
+            made += 1
+
+    # Transfer stages are plotted together because they describe the data path,
+    # not the arithmetic throughput. Their durations may overlap for streams.
+    transfer = group[group[["H2D_ms", "D2H_ms"]].notna().any(axis=1)].copy()
+    if not transfer.empty:
+        fig, ax = plt.subplots(figsize=(11, 6))
+        for (algorithm, source), part in transfer.groupby(["Algorithm", "_source"], sort=False):
+            part = part.sort_values("N")
+            prefix = f"{source} / " if source_legend else ""
+            ax.plot(part["N"], part["H2D_ms"], marker="o",
+                    label=f"{prefix}{algorithm} — H2D")
+            ax.plot(part["N"], part["D2H_ms"], marker="s", linestyle="--",
+                    label=f"{prefix}{algorithm} — D2H")
+        ax.set_xlabel("Matrix size N")
+        ax.set_ylabel("Time (ms)")
+        ax.set_yscale("log")
+        ax.set_xticks(sorted(transfer["N"].dropna().unique()))
+        ax.set_title(f"Host-device transfer time ({title_suffix})")
+        ax.legend(fontsize=7, ncol=2)
+        finish_plot(fig, output_dir / "time_transfers.png",
+                    f"Host-device transfer time ({title_suffix})")
+        made += 1
+
+    return made
+
+def valid_rows(df):
+    return df[df["_valid"] & df["N"].notna()].copy()
+
+def render(data, output_root, source_legend=False):
+    good = valid_rows(data)
+    if good.empty:
+        print("No rows with Status=OK and Verified=true; no performance plots generated.")
+        return 0
+
+    # Keep precision, block and memory strategy separate to avoid comparing
+    # configurations with different compilation/runtime settings.
+    keys = ["Precision", "Block", "Strategy"]
+    total = 0
+    for values, group in good.groupby(keys, dropna=False, sort=True):
+        precision, block, strategy = values
+        block_text = "cublas_or_unspecified" if pd.isna(block) or block == 0 else f"b{int(block)}"
+        label = f"{precision}_{block_text}_{safe_name(strategy)}"
+        gpu_names = sorted(set(group["GPU_Name"].dropna().astype(str)))
+        if gpu_names:
+            label += "_" + safe_name(" ".join(gpu_names))
+        folder = output_root / label
+        total += plot_group(group, folder, label, source_legend=source_legend)
+
+    print(f"Generated {total} plot(s) under: {output_root}")
+    return total
+
+
 def main():
-    print("Генерация графиков для Лабораторной работы №3...")
-    print("=" * 70)
-    
-    # Графики для Windows (RTX 5060 Ti)
-    plot_time_comparison(df_win, "Windows / RTX 5060 Ti", "win")
-    plot_speedup(df_win, "Windows / RTX 5060 Ti", "win")
-    plot_efficiency(df_win, "Windows / RTX 5060 Ti", "win")
-    
-    # Графики для Linux Server (RTX 4000 SFF)
-    plot_time_comparison(df_linux, "Linux Server / RTX 4000 SFF", "linux")
-    plot_speedup(df_linux, "Linux Server / RTX 4000 SFF", "linux")
-    plot_efficiency(df_linux, "Linux Server / RTX 4000 SFF", "linux")
-    
-    print("=" * 70)
-    print("✓ Все 6 графиков успешно созданы в папке 'visualisations'!")
-    print("  Рекомендуется вставить в отчёт графики с суффиксом '_win' как основные.")
+    parser = argparse.ArgumentParser(
+        description="Build CUDA Lab 03 plots from one or more benchmark CSV files."
+    )
+    parser.add_argument("csv", nargs="+", help="Input CSV file(s), e.g. cuda_lab3_f32_b16.csv")
+    parser.add_argument("-o", "--output", default="visualisations",
+                        help="Output directory (default: visualisations)")
+    args = parser.parse_args()
+
+    try:
+        frames = [load_csv(path) for path in args.csv]
+        data = pd.concat(frames, ignore_index=True)
+        render(data, Path(args.output), source_legend=len(frames) > 1)
+    except Exception as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    return 0
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

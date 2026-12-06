@@ -370,22 +370,18 @@ int cpuFp32FlopsPerCycle()
 #else
     return 0;
 #endif
-
-    // Сначала проверяем микроархитектуру AMD.
     const int amdFp32 = amdZenFp32FlopsPerCycle();
 
     if (amdFp32 > 0) {
         return amdFp32;
     }
 
-    // Неизвестная AMD-модель с AVX-512:
-    // не выдаём потенциально завышенный theoretical peak.
+    // Неизвестная AMD-модель с AVX-512
     if (amdFp32 < 0 && avx512) {
         return 0;
     }
 
-    // Intel и остальные известные модели:
-    // оставляем существующую оценку по SIMD.
+    // Intel и остальные известные модели
     if (avx512 && avx512StateEnabled && fma) {
         return 64;
     }
@@ -489,7 +485,7 @@ double readCpuClockGHz(int cpuId, std::string& source)
         return 0.0;
     }
 
-    // 1. Предпочтительный источник: максимальная частота из sysfs.
+    // Предпочтительный источник: максимальная частота из sysfs.
     const std::string path =
         "/sys/devices/system/cpu/cpu" + std::to_string(cpuId) +
         "/cpufreq/cpuinfo_max_freq";
@@ -502,7 +498,7 @@ double readCpuClockGHz(int cpuId, std::string& source)
         return kHz / 1.0e6;
     }
 
-    // 2. Резервный источник: текущая частота нужного CPU.
+    // Резервный источник: текущая частота нужного CPU.
     std::ifstream cpuInfoFile("/proc/cpuinfo");
     if (!cpuInfoFile) {
         return 0.0;
@@ -517,7 +513,6 @@ double readCpuClockGHz(int cpuId, std::string& source)
             continue;
         }
 
-        // Убираем пробелы вокруг имени поля.
         const std::string key = line.substr(0, colon);
         const auto keyBegin = key.find_first_not_of(" \\t");
         if (keyBegin == std::string::npos) {
@@ -548,7 +543,6 @@ double readCpuClockGHz(int cpuId, std::string& source)
             }
         }
     }
-
     return 0.0;
 }
 
@@ -738,7 +732,6 @@ CpuPeak detectWindowsCpuPeak()
     }
 
     // Windows Registry ~MHz — сообщаемая частота.
-    // Это не гарантированная максимальная Boost-частота.
     cpu.clockGHz = envOr(
         "LAB_CPU_PCORE_CLOCK_GHZ",
         cpuClockGHz()
@@ -777,10 +770,7 @@ CpuPeak detectWindowsCpuPeak()
         cpu.aggregateFP64GFLOPS =
             cpu.peakFP64GFLOPS * cpu.coreCount;
     }
-
-    // На однородном AMD CPU нет разделения на P- и E-ядра.
     peak.hybridTopologyDetected = false;
-
     return peak;
 }
 

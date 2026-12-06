@@ -369,6 +369,11 @@ int main(int argc, char** argv) try {
             : EXIT_FATAL;
     }
     setBlockSize(blockSize);
+    const char* skipCublasEnv = std::getenv("LAB_SKIP_CUBLAS");
+
+    const bool skipCublas =
+        skipCublasEnv != nullptr &&
+        std::string_view(skipCublasEnv) == "1";
     const int cpuMaxN = cpuBaselineMaxN();
     std::srand(42);
 
@@ -614,11 +619,20 @@ int main(int argc, char** argv) try {
             bool contextAlive = true;
 
             for (Algorithm algorithm : algorithms) {
-                if (algorithm == Algorithm::cuBLAS && blockSize != TILE_SIZE) {
-                    std::cout
-                        << "  Algorithm: cuBLAS ... SKIPPED "
-                        << "(block-size independent; measured at TILE_SIZE = "
-                        << TILE_SIZE << ")\n";
+                if (algorithm == Algorithm::cuBLAS &&
+                    (TILE_SIZE != 32 || blockSize != TILE_SIZE || skipCublas)) {
+
+                    std::cout << "  Algorithm: cuBLAS ... SKIPPED (";
+
+                    if (TILE_SIZE != 32) {
+                        std::cout << "cuBLAS benchmark is enabled only for TILE_SIZE=32";
+                    } else if (blockSize != TILE_SIZE) {
+                        std::cout << "runtime block size differs from TILE_SIZE";
+                    } else {
+                        std::cout << "LAB_SKIP_CUBLAS=1";
+                    }
+
+                    std::cout << ")\n";
                     continue;
                 }
                 std::cout << "  Algorithm: " << algorithmName(algorithm)

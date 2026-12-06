@@ -1,5 +1,6 @@
-﻿# Builds float and double versions and runs every combination
-# (precision x matrix size x block size).
+﻿# Builds float and double versions for every block size and runs
+# every combination (precision x matrix size x block size).
+# Each precision/block-size pair has its own build directory.
 # Each combination gets its own CSV and log.
 #
 # Usage:
@@ -35,17 +36,36 @@ $ScriptDir = $PSScriptRoot
 $ResultsDir = Join-Path $ScriptDir "results"
 
 $Builds = @(
-    @{ Name = "float";  Directory = "build-float";  Tag = "f32"; Double = "OFF" },
-    @{ Name = "double"; Directory = "build-double"; Tag = "f64"; Double = "ON" }
+    @{ Name = "float";  Tag = "f32"; Double = "OFF" },
+    @{ Name = "double"; Tag = "f64"; Double = "ON" }
 )
 
+# ---------------------------------------------------------------------------
 # Validate parameters.
-if ($BlockSizes.Count -eq 0 -or ($BlockSizes | Where-Object { $_ -le 0 })) {
-    throw "BlockSizes must contain positive integers."
+# ---------------------------------------------------------------------------
+
+$AllowedBlockSizes = @(2, 4, 8, 16, 32)
+
+if ($BlockSizes.Count -eq 0) {
+    throw "BlockSizes must not be empty."
+}
+
+foreach ($Block in $BlockSizes) {
+    if ($Block -notin $AllowedBlockSizes) {
+        throw "Unsupported block size: $Block. Allowed values: 2, 4, 8, 16, 32."
+    }
+}
+
+if (($BlockSizes | Select-Object -Unique).Count -ne $BlockSizes.Count) {
+    throw "BlockSizes must not contain duplicates."
 }
 
 if ($Sizes -and ($Sizes | Where-Object { $_ -le 0 })) {
     throw "Sizes must contain positive integers."
+}
+
+if ($Sizes -and (($Sizes | Select-Object -Unique).Count -ne $Sizes.Count)) {
+    throw "Sizes must not contain duplicates."
 }
 
 # ---------------------------------------------------------------------------
@@ -80,6 +100,7 @@ $BatchDir = Join-Path $ResultsDir "batch_$BatchId"
 
 $Summary = Join-Path $BatchDir "summary.csv"
 $FailedList = Join-Path $BatchDir "failed.txt"
+$Manifest = Join-Path $BatchDir "manifest.txt"
 
 New-Item -ItemType Directory -Force -Path $BatchDir | Out-Null
 
@@ -111,20 +132,34 @@ $ManifestLines = @(
     "Operating system: $([Environment]::OSVersion.VersionString)"
     "PowerShell version: $($PSVersionTable.PSVersion)"
     ""
-    "Precision builds:"
-    "  float: build-float, MATRIX_USE_DOUBLE=OFF"
-    "  double: build-double, MATRIX_USE_DOUBLE=ON"
+    "Precision configurations:"
+    "  float: MATRIX_USE_DOUBLE=OFF"
+    "  double: MATRIX_USE_DOUBLE=ON"
     ""
     "Matrix sizes: $(if ($Sizes) { $Sizes -join ' ' } else { 'from executable --list-sizes' })"
     "Block sizes: $($BlockSizes -join ' ')"
+    ""
+    "cuBLAS policy:"
+    "  Enabled only for TILE_SIZE=32."
+    "  LAB_SKIP_CUBLAS=1 for all other block sizes."
+    "  cuBLAS result Block field: 0."
     "SKIP_BUILD: $([bool]$SkipBuild)"
     "CMAKE_ARGS: $(if ($CMakeArgs) { $CMakeArgs -join ' ' } else { 'default' })"
     ""
-    "NUM_WARMUP and NUM_REPEATS:"
-    "  See config.hpp in the source tree."
-    ""
-    "Git commit:"
+    "Build directories:"
 )
+
+foreach ($Build in $Builds) {
+    foreach ($Block in $BlockSizes) {
+        $ManifestLines += "  $($Build.Name), BS=$Block : build-$($Build.Name)-b$Block"
+    }
+}
+
+$ManifestLines += ""
+$ManifestLines += "NUM_WARMUP and NUM_REPEATS:"
+$ManifestLines += "  See config.hpp in the source tree."
+$ManifestLines += ""
+$ManifestLines += "Git commit:"
 
 # Git commit.
 $GitCommit = "unavailable"
@@ -145,6 +180,7 @@ $ManifestLines += "Git status:"
 
 try {
     $GitStatus = & git -C $ScriptDir status --short 2>&1
+
     if ($LASTEXITCODE -eq 0) {
         if ($GitStatus) {
             $ManifestLines += $GitStatus
@@ -184,7 +220,6 @@ foreach ($File in $SourceFiles) {
     }
 }
 
-$Manifest = Join-Path $BatchDir "manifest.txt"
 $ManifestLines | Set-Content -LiteralPath $Manifest -Encoding UTF8
 
 $Failures = 0
@@ -198,139 +233,157 @@ $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 foreach ($Build in $Builds) {
 
-    $BuildDir = Join-Path $ScriptDir $Build.Directory
+    $OutDir = Join-Path $BatchDir $Build.Name
+    New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
     Write-Host ""
     Write-Host "============================================================"
     Write-Host "Precision: $($Build.Name)"
-    Write-Host "Build directory: $BuildDir"
     Write-Host "============================================================"
 
     # -----------------------------------------------------------------------
-    # Build.
+    # Iterate over block sizes. Every block size has its own build directory.
     # -----------------------------------------------------------------------
 
-    if (-not $SkipBuild) {
+    foreach ($Block in $BlockSizes) {
 
-        Write-Host "Configuring CMake..."
+        $BuildDirectoryName = "build-$($Build.Name)-b$Block"
+        $BuildDir = Join-Path $ScriptDir $BuildDirectoryName
 
-        & cmake `
-            -S $ScriptDir `
-            -B $BuildDir `
-            -DCMAKE_BUILD_TYPE=Release `
-            "-DMATRIX_USE_DOUBLE=$($Build.Double)" `
-            @CMakeArgs
+        Write-Host ""
+        Write-Host "============================================================"
+        Write-Host "Precision: $($Build.Name) | Block: ${Block}x${Block}"
+        Write-Host "Build directory: $BuildDir"
+        Write-Host "============================================================"
 
-        if ($LASTEXITCODE -ne 0) {
-            throw "CMake configure failed ($($Build.Name))."
-        }
+        # -------------------------------------------------------------------
+        # Configure and build.
+        # -------------------------------------------------------------------
 
-        Write-Host "Building Lab_03..."
+        if (-not $SkipBuild) {
 
-        & cmake `
-            --build $BuildDir `
-            --config Release `
-            --target Lab_03 `
-            --parallel
+            Write-Host "Configuring CMake..."
 
-        if ($LASTEXITCODE -ne 0) {
-            throw "Build failed ($($Build.Name))."
-        }
-    }
-    else {
-        Write-Host "Build skipped (SkipBuild)."
-    }
+            & cmake `
+                -S $ScriptDir `
+                -B $BuildDir `
+                @CMakeArgs `
+                -DCMAKE_BUILD_TYPE=Release `
+                "-DMATRIX_USE_DOUBLE=$($Build.Double)" `
+                "-DMATRIX_TILE_SIZE=$Block"
 
-    # -----------------------------------------------------------------------
-    # Find executable.
-    #
-    # Visual Studio: build-dir\Release\Lab_03.exe
-    # Ninja:         build-dir\Lab_03.exe
-    # -----------------------------------------------------------------------
-
-    $ExeName = "Lab_03.exe"
-
-    $Candidates = @(
-        (Join-Path (Join-Path $BuildDir "Release") $ExeName)
-        (Join-Path $BuildDir $ExeName)
-    )
-
-    $Executable = $null
-
-    foreach ($Candidate in $Candidates) {
-        if (Test-Path -LiteralPath $Candidate -PathType Leaf) {
-            $Executable = $Candidate
-            break
-        }
-    }
-
-    if (-not $Executable) {
-        throw "Executable not found in $BuildDir. Build the configuration first."
-    }
-
-    Write-Host "Executable: $Executable"
-
-    # -----------------------------------------------------------------------
-    # Determine matrix sizes.
-    # -----------------------------------------------------------------------
-
-    if ($Sizes -and $Sizes.Count -gt 0) {
-        $Matrix = @($Sizes)
-    }
-    else {
-        Write-Host "Reading matrix sizes from executable..."
-
-        $ListOutput = & $Executable --list-sizes 2>&1
-        $ListExitCode = $LASTEXITCODE
-
-        if ($ListExitCode -ne 0) {
-            throw "Cannot get matrix sizes ($($Build.Name))."
-        }
-
-        $Matrix = @()
-
-        foreach ($Line in $ListOutput) {
-            $Value = "$Line".Trim()
-
-            if (-not $Value) {
-                continue
+            if ($LASTEXITCODE -ne 0) {
+                throw "CMake configure failed ($($Build.Name), BS=$Block)."
             }
 
-            $ParsedSize = 0
+            Write-Host "Building Lab_03..."
 
-            if (-not [int]::TryParse($Value, [ref]$ParsedSize)) {
-                throw "Unexpected output from --list-sizes: $Value"
+            & cmake `
+                --build $BuildDir `
+                --config Release `
+                --target Lab_03 `
+                --parallel
+
+            if ($LASTEXITCODE -ne 0) {
+                throw "Build failed ($($Build.Name), BS=$Block)."
+            }
+        }
+        else {
+            Write-Host "Build skipped (SkipBuild)."
+        }
+
+        # -------------------------------------------------------------------
+        # Find executable.
+        #
+        # Visual Studio: build-dir\Release\Lab_03.exe
+        # Ninja:         build-dir\Lab_03.exe
+        # -------------------------------------------------------------------
+
+        $ExeName = "Lab_03.exe"
+
+        $Candidates = @(
+            (Join-Path (Join-Path $BuildDir "Release") $ExeName)
+            (Join-Path $BuildDir $ExeName)
+        )
+
+        $Executable = $null
+
+        foreach ($Candidate in $Candidates) {
+            if (Test-Path -LiteralPath $Candidate -PathType Leaf) {
+                $Executable = $Candidate
+                break
+            }
+        }
+
+        if (-not $Executable) {
+            throw "Executable not found in $BuildDir. Build this precision/block configuration first."
+        }
+
+        Write-Host "Executable: $Executable"
+
+        # -------------------------------------------------------------------
+        # Determine matrix sizes.
+        # -------------------------------------------------------------------
+
+        if ($Sizes -and $Sizes.Count -gt 0) {
+            $Matrix = @($Sizes)
+        }
+        else {
+            Write-Host "Reading matrix sizes from executable..."
+
+            $ListOutput = & $Executable --list-sizes 2>&1
+            $ListExitCode = $LASTEXITCODE
+
+            if ($ListExitCode -ne 0) {
+                throw "Cannot get matrix sizes ($($Build.Name), BS=$Block)."
             }
 
-            $Matrix += $ParsedSize
+            $Matrix = @()
+
+            foreach ($Line in $ListOutput) {
+                $Value = "$Line".Trim()
+
+                if (-not $Value) {
+                    continue
+                }
+
+                $ParsedSize = 0
+
+                if (-not [int]::TryParse($Value, [ref]$ParsedSize)) {
+                    throw "Unexpected output from --list-sizes: $Value"
+                }
+
+                if ($ParsedSize -le 0) {
+                    throw "Invalid matrix size returned by executable: $Value"
+                }
+
+                $Matrix += $ParsedSize
+            }
+
+            if ($Matrix.Count -eq 0) {
+                throw "Executable returned an empty matrix-size list."
+            }
+
+            if (($Matrix | Select-Object -Unique).Count -ne $Matrix.Count) {
+                throw "Executable returned duplicate matrix sizes."
+            }
         }
 
-        if ($Matrix.Count -eq 0) {
-            throw "Executable returned an empty matrix-size list."
-        }
-    }
+        Write-Host "Matrix sizes: $($Matrix -join ' ')"
 
-    Write-Host "Matrix sizes: $($Matrix -join ' ')"
-    Write-Host "Block sizes:  $($BlockSizes -join ' ')"
+        $ActualSizesLine = "$($Build.Name) BS=$Block actual matrix sizes: $($Matrix -join ' ')"
 
-    # Record actual sizes used for this precision.
-    $ActualSizesLine = "$($Build.Name) actual matrix sizes: $($Matrix -join ' ')"
+        [System.IO.File]::AppendAllText(
+            $Manifest,
+            "$ActualSizesLine`r`n",
+            $Utf8NoBom
+        )
 
-    [System.IO.File]::AppendAllText(
-        $Manifest,
-        "$ActualSizesLine`r`n",
-        $Utf8NoBom
-    )
+        # -------------------------------------------------------------------
+        # Run every matrix size for this precision and block size.
+        # -------------------------------------------------------------------
 
-    $OutDir = Join-Path $BatchDir $Build.Name
-    New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-
-    # -----------------------------------------------------------------------
-    # Matrix-size and block-size sweep.
-    # -----------------------------------------------------------------------
-
-    foreach ($N in $Matrix) {
-        foreach ($Block in $BlockSizes) {
+        foreach ($N in $Matrix) {
 
             $Source = Join-Path $BuildDir `
                 "cuda_lab3_single_$($Build.Tag)_b$($Block)_N$($N).csv"
@@ -346,13 +399,35 @@ foreach ($Build in $Builds) {
             Write-Host "------------------------------------------------------------"
 
             # Remove only stale files in the build directory.
-            Remove-Item -Force -ErrorAction SilentlyContinue $Source
+            Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $Source
 
             $Code = 0
+
+            $PreviousSkipCublas =
+                [Environment]::GetEnvironmentVariable(
+                    "LAB_SKIP_CUBLAS",
+                    "Process"
+                )
 
             Push-Location $BuildDir
 
             try {
+                # cuBLAS is benchmarked only for TILE_SIZE=32.
+                if ($Block -eq 32) {
+                    [Environment]::SetEnvironmentVariable(
+                        "LAB_SKIP_CUBLAS",
+                        $null,
+                        "Process"
+                    )
+                }
+                else {
+                    [Environment]::SetEnvironmentVariable(
+                        "LAB_SKIP_CUBLAS",
+                        "1",
+                        "Process"
+                    )
+                }
+
                 # Native stderr output must not abort the whole series.
                 $ErrorActionPreference = "Continue"
 
@@ -367,6 +442,12 @@ foreach ($Build in $Builds) {
                 Add-Content -LiteralPath $Log -Value "$_"
             }
             finally {
+                [Environment]::SetEnvironmentVariable(
+                    "LAB_SKIP_CUBLAS",
+                    $PreviousSkipCublas,
+                    "Process"
+                )
+
                 $ErrorActionPreference = "Stop"
                 Pop-Location
             }

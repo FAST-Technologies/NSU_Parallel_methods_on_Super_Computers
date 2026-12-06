@@ -1242,7 +1242,8 @@ void writeCSVRow(
         writeCSVNumber(file, value);
         file << ',';
     };
-    // Целые значения пишутся без дробной части; 0 - пустое поле.
+    // Для необязательных целочисленных полей 0 означает пустое значение.
+    // Поле Block записывается отдельно: 0 используется для cuBLAS.
     const auto integer = [&file](long long value) {
         if (value > 0) {
             file << value;
@@ -1251,7 +1252,7 @@ void writeCSVRow(
     };
 
     integer(result.N);
-    integer(result.blockSize);
+    file << result.blockSize << ',';
     integer(result.threadsPerBlock);
     integer(result.gridX);
     integer(result.gridY);
@@ -1671,33 +1672,42 @@ void calculateBenchmarkMetrics(
         }
     }
 
-    // Сравнение стратегий памяти с соответствующей строкой Pageable.
-    // Поиск выполняется по тому же N, Block, Precision и Algorithm.
+    // Сравнение с Naive в той же конфигурации.
+    // Для cuBLAS Block = 0, поэтому эталоном служит Naive
+    // с compile-time размером блока TILE_SIZE.
     for (auto& result : results) {
         if (!result.verified || result.status != "OK") {
             continue;
         }
 
-        for (const auto& pageable : results) {
-            if (pageable.strategy != "Pageable" ||
-                !pageable.verified || pageable.status != "OK" ||
-                pageable.N != result.N ||
-                pageable.blockSize != result.blockSize ||
-                pageable.precision != result.precision ||
-                pageable.algorithm != result.algorithm) {
+        const int naiveBlockSize =
+            result.algorithm == "cuBLAS"
+                ? TILE_SIZE
+                : result.blockSize;
+
+        for (const auto& naive : results) {
+            if (naive.algorithm != "Naive" ||
+                !naive.verified ||
+                naive.status != "OK" ||
+                naive.N != result.N ||
+                naive.blockSize != naiveBlockSize ||
+                naive.precision != result.precision ||
+                naive.strategy != result.strategy) {
                 continue;
             }
 
-            if (isValidTime(pageable.kernelMedian) &&
+            if (isValidTime(naive.kernelMedian) &&
                 isValidTime(result.kernelMedian)) {
-                result.speedupPageableKernel =
-                    pageable.kernelMedian / result.kernelMedian;
+                result.speedupNaiveKernel =
+                    naive.kernelMedian / result.kernelMedian;
             }
-            if (isValidTime(pageable.totalMedian) &&
+
+            if (isValidTime(naive.totalMedian) &&
                 isValidTime(result.totalMedian)) {
-                result.speedupPageableTotal =
-                    pageable.totalMedian / result.totalMedian;
+                result.speedupNaiveTotal =
+                    naive.totalMedian / result.totalMedian;
             }
+
             break;
         }
     }
