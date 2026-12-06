@@ -45,6 +45,11 @@ build/
 Build/
 build-*/
 build_*/
+double*/
+float*/
+results/double/
+results/float/
+
 
 # CMake generated files
 CMakeFiles/
