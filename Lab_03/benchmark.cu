@@ -1363,14 +1363,14 @@ void calculateBenchmarkMetrics(
                 continue;
             }
 
-            if (isValidTime(pageable.kernelMedian) &&
-                isValidTime(result.kernelMedian)) {
+            if (detail::isValidTime(pageable.kernelMedian) &&
+                detail::isValidTime(result.kernelMedian)) {
                 result.speedupPageableKernel =
                     pageable.kernelMedian / result.kernelMedian;
             }
 
-            if (isValidTime(pageable.totalMedian) &&
-                isValidTime(result.totalMedian)) {
+            if (detail::isValidTime(pageable.totalMedian) &&
+                detail::isValidTime(result.totalMedian)) {
                 result.speedupPageableTotal =
                     pageable.totalMedian / result.totalMedian;
             }
@@ -1401,14 +1401,14 @@ void calculateBenchmarkMetrics(
                 continue;
             }
 
-            if (isValidTime(naive.kernelMedian) &&
-                isValidTime(result.kernelMedian)) {
+            if (detail::isValidTime(naive.kernelMedian) &&
+                detail::isValidTime(result.kernelMedian)) {
                 result.speedupNaiveKernel =
                     naive.kernelMedian / result.kernelMedian;
             }
 
-            if (isValidTime(naive.totalMedian) &&
-                isValidTime(result.totalMedian)) {
+            if (detail::isValidTime(naive.totalMedian) &&
+                detail::isValidTime(result.totalMedian)) {
                 result.speedupNaiveTotal =
                     naive.totalMedian / result.totalMedian;
             }
