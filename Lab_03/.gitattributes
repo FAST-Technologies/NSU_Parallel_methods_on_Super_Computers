@@ -1,0 +1,2 @@
+Lab_03/profiling/windows/nsys/windows_f32_b32_N1024_full.sqlite filter=lfs diff=lfs merge=lfs -text
+profiling/windows/nsys/windows_f32_b32_N1024_full.sqlite filter=lfs diff=lfs merge=lfs -text

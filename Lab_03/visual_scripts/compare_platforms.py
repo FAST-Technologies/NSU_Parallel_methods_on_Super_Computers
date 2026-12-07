@@ -54,6 +54,8 @@ REQUIRED = {
     "H2D_ms",
     "Kernel_ms",
     "D2H_ms",
+    "H2D_GBps",
+    "D2H_GBps",
     "TotalMedian_ms",
     "SpeedupNaiveKernel",
     "SpeedupNaiveTotal",
@@ -71,6 +73,8 @@ NUMERIC = [
     "H2D_ms",
     "Kernel_ms",
     "D2H_ms",
+    "H2D_GBps",
+    "D2H_GBps",
     "TotalMedian_ms",
     "SpeedupNaiveKernel",
     "SpeedupNaiveTotal",
@@ -289,6 +293,46 @@ def finish_plot(fig, output, title):
     plt.close(fig)
     print(f"Saved: {output}")
 
+def plot_bandwidth(group, metric, ylabel, title, output):
+    """Plot effective transfer bandwidth for Linux and Windows."""
+
+    data = group[
+        group[metric].notna() & (group[metric] > 0)
+    ].copy()
+
+    if data.empty:
+        return False
+
+    fig, ax = plt.subplots(figsize=(11, 6))
+
+    for platform in ("Linux", "Windows"):
+        part = data[data["Platform"] == platform].sort_values("N")
+
+        if part.empty:
+            continue
+
+        style = PLATFORMS[platform]
+
+        ax.plot(
+            part["N"],
+            part[metric],
+            label=platform,
+            color=style["color"],
+            marker=style["marker"],
+            linestyle=style["linestyle"],
+            linewidth=2,
+            markersize=6,
+        )
+
+    ax.set_xlabel("Matrix size N")
+    ax.set_ylabel(ylabel)
+    ax.set_title(title)
+    ax.set_xticks(sorted(data["N"].dropna().unique()))
+    ax.legend()
+
+    finish_plot(fig, output, title)
+    return True
+
 
 def plot_metric(group, metric, ylabel, title, output, log_y=False):
     """Plot one metric with Linux and Windows on the same axes."""
@@ -455,8 +499,355 @@ def render(paired_data, output_root):
 
         total += plot_transfers(group, folder, label)
 
+        for metric, ylabel, title, suffix in [
+            (
+                "H2D_GBps",
+                "Bandwidth (GB/s)",
+                "Host-to-Device transfer bandwidth",
+                "bandwidth_h2d",
+            ),
+            (
+                "D2H_GBps",
+                "Bandwidth (GB/s)",
+                "Device-to-Host transfer bandwidth",
+                "bandwidth_d2h",
+            ),
+        ]:
+            if plot_bandwidth(
+                group,
+                metric,
+                ylabel,
+                f"{title} ({label})",
+                folder / f"{suffix}.png",
+            ):
+                total += 1
+
     print(f"\nGenerated {total} comparison plot(s) under: {output_root}")
     return total
+
+def plot_precision_performance(paired_data, output_root):
+    """Compare FP32 and FP64 kernel throughput in one figure."""
+
+    data = paired_data[
+        paired_data["GFLOPS_Kernel"].notna()
+        & (paired_data["GFLOPS_Kernel"] > 0)
+    ].copy()
+
+    if data.empty:
+        return 0
+
+    total = 0
+
+    group_keys = ["Strategy", "Algorithm", "Block"]
+
+    for values, group in data.groupby(
+        group_keys,
+        dropna=False,
+        sort=True,
+    ):
+        strategy, algorithm, block = values
+
+        fig, axes = plt.subplots(
+            1, 2,
+            figsize=(14, 5),
+            sharey=False,
+        )
+
+        for ax, precision in zip(axes, ("float", "double")):
+            precision_data = group[
+                group["Precision"].str.lower().isin(
+                    {"float", "f32", "fp32"}
+                )
+                if precision == "float"
+                else group["Precision"].str.lower().isin(
+                    {"double", "f64", "fp64"}
+                )
+            ]
+
+            for platform in ("Linux", "Windows"):
+                part = precision_data[
+                    precision_data["Platform"] == platform
+                ].sort_values("N")
+
+                if part.empty:
+                    continue
+
+                style = PLATFORMS[platform]
+
+                ax.plot(
+                    part["N"],
+                    part["GFLOPS_Kernel"],
+                    label=platform,
+                    color=style["color"],
+                    marker=style["marker"],
+                    linestyle=style["linestyle"],
+                    linewidth=2,
+                    markersize=5,
+                )
+
+            ax.set_title("FP32" if precision == "float" else "FP64")
+            ax.set_xlabel("Matrix size N")
+            ax.set_ylabel("Kernel performance (GFLOPS)")
+            ax.legend()
+
+        block_label = (
+            "block0"
+            if pd.isna(block) or block == 0
+            else f"b{int(block)}"
+        )
+
+        label = (
+            f"{safe_name(strategy)}_"
+            f"{safe_name(algorithm)}_"
+            f"{block_label}"
+        )
+
+        fig.suptitle(
+            f"Kernel performance: FP32 vs FP64 ({label})",
+            fontsize=13,
+            fontweight="bold",
+        )
+
+        output = output_root / f"precision_performance_{label}.png"
+        finish_plot(
+            fig,
+            output,
+            f"Kernel performance: FP32 vs FP64 ({label})",
+        )
+        total += 1
+
+    return total
+
+def plot_static_tiled_block_sizes(paired_data, output_root):
+    """Compare Static Tiled kernel time across CUDA block sizes."""
+
+    data = paired_data[
+        paired_data["Algorithm"].str.strip().str.lower().eq("static tiled")
+        & paired_data["Kernel_ms"].notna()
+        & (paired_data["Kernel_ms"] > 0)
+    ].copy()
+
+    if data.empty:
+        return 0
+
+    total = 0
+
+    for precision, precision_data in data.groupby(
+        "Precision",
+        sort=True,
+    ):
+        for strategy, group in precision_data.groupby(
+            "Strategy",
+            sort=True,
+        ):
+            fig, axes = plt.subplots(
+                1, 2,
+                figsize=(14, 5),
+                sharey=True,
+            )
+
+            for ax, platform in zip(axes, ("Linux", "Windows")):
+                part = group[group["Platform"] == platform]
+
+                if part.empty:
+                    ax.set_title(f"{platform}: no data")
+                    continue
+
+                for block, block_data in part.groupby("Block", sort=True):
+                    block_data = block_data.sort_values("N")
+
+                    ax.plot(
+                        block_data["N"],
+                        block_data["Kernel_ms"],
+                        marker="o",
+                        linewidth=2,
+                        label=f"Block {int(block)}",
+                    )
+
+                ax.set_title(platform)
+                ax.set_xlabel("Matrix size N")
+                ax.set_ylabel("Kernel execution time (ms)")
+                ax.legend(title="CUDA block")
+
+            title = (
+                f"Static Tiled kernel time vs block size "
+                f"({precision}, {strategy})"
+            )
+
+            fig.suptitle(title, fontsize=13, fontweight="bold")
+
+            suffix = (
+                f"{safe_name(precision)}_"
+                f"{safe_name(strategy)}"
+            )
+
+            finish_plot(
+                fig,
+                output_root / f"static_tiled_block_{suffix}.png",
+                title,
+            )
+
+            total += 1
+
+    return total
+
+
+def plot_cpu_gpu_speedup(data, output_root):
+    """
+    Plot CPU/GPU kernel speedup for the fastest custom CUDA algorithm.
+
+    One panel per platform and precision:
+      Linux FP32, Linux FP64, Windows FP32, Windows FP64.
+
+    SpeedupCPUKernel is expected to represent CPU_ms / Kernel_ms.
+    cuBLAS is excluded because the study concerns custom CUDA kernels.
+    """
+    if data.empty:
+        print("[WARN] No data available for CPU/GPU speedup plot.")
+        return 0
+
+    # Keep only the matrix sizes included in the CPU baseline study.
+    subset = data[
+        data["N"].isin([256, 1024, 2048])
+        & data["Precision"].astype(str).str.strip().str.lower().isin(
+            {"float", "f32", "float32", "double", "f64", "float64"}
+        )
+        & data["Kernel_ms"].notna()
+        & (data["Kernel_ms"] > 0)
+        & data["SpeedupCPUKernel"].notna()
+        & (data["SpeedupCPUKernel"] > 0)
+    ].copy()
+
+    # Normalize precision names.
+    precision_aliases = {
+        "float": "FP32",
+        "f32": "FP32",
+        "float32": "FP32",
+        "double": "FP64",
+        "f64": "FP64",
+        "float64": "FP64",
+    }
+
+    subset["PrecisionLabel"] = (
+        subset["Precision"]
+        .astype(str)
+        .str.strip()
+        .str.lower()
+        .map(precision_aliases)
+    )
+
+    # Exclude cuBLAS: this figure compares custom CUDA implementations.
+    subset = subset[
+        ~subset["Algorithm"].astype(str).str.strip().str.lower().isin(
+            {"cublas", "cublas gemm", "cublasgemm"}
+        )
+    ].copy()
+
+    if subset.empty:
+        print("[WARN] No valid custom CUDA CPU/GPU speedup data.")
+        return 0
+
+    # First aggregate duplicate measurements for each configuration.
+    config_keys = [
+        "Platform",
+        "N",
+        "PrecisionLabel",
+        "Strategy",
+        "Algorithm",
+        "Block",
+    ]
+
+    grouped = (
+        subset.groupby(config_keys, dropna=False, as_index=False)
+        .agg({
+            "Kernel_ms": "median",
+            "SpeedupCPUKernel": "median",
+        })
+    )
+
+    # Select the fastest custom CUDA configuration for each
+    # platform, matrix size and precision.
+    best_indices = grouped.groupby(
+        ["Platform", "N", "PrecisionLabel"]
+    )["Kernel_ms"].idxmin()
+
+    best = grouped.loc[best_indices].copy()
+    best = best.sort_values(
+        ["Platform", "PrecisionLabel", "N"]
+    )
+
+    fig, axes = plt.subplots(
+        2, 2,
+        figsize=(13, 9),
+        sharex=True,
+        sharey=False,
+    )
+
+    panels = [
+        ("Linux", "FP32", axes[0, 0]),
+        ("Linux", "FP64", axes[0, 1]),
+        ("Windows", "FP32", axes[1, 0]),
+        ("Windows", "FP64", axes[1, 1]),
+    ]
+
+    for platform, precision, ax in panels:
+        part = best[
+            (best["Platform"] == platform)
+            & (best["PrecisionLabel"] == precision)
+        ].sort_values("N")
+
+        if part.empty:
+            ax.set_title(f"{platform} — {precision} (no data)")
+            ax.grid(True, alpha=0.3)
+            continue
+
+        ax.plot(
+            part["N"],
+            part["SpeedupCPUKernel"],
+            marker="o",
+            linewidth=2,
+            markersize=7,
+            color=PLATFORMS[platform]["color"],
+            linestyle=PLATFORMS[platform]["linestyle"],
+        )
+
+        # Annotate the selected CUDA configuration.
+        for _, row in part.iterrows():
+            block_label = (
+                f"Block {int(row['Block'])}"
+                if pd.notna(row["Block"])
+                else "Block N/A"
+            )
+            ax.annotate(
+                f"{row['Algorithm']}\n{block_label}",
+                (row["N"], row["SpeedupCPUKernel"]),
+                textcoords="offset points",
+                xytext=(0, 9),
+                ha="center",
+                fontsize=7,
+            )
+
+        ax.set_title(f"{platform} — {precision}")
+        ax.set_xticks([256, 1024, 2048])
+        ax.set_xlabel("Matrix size N")
+        ax.set_ylabel("CPU/GPU kernel speedup (times)")
+        ax.grid(True, which="both", alpha=0.3)
+
+    title = (
+        "GPU speedup relative to sequential CPU implementation "
+        "(fastest custom CUDA kernels)"
+    )
+
+    fig.suptitle(title, fontsize=13, fontweight="bold")
+    fig.tight_layout()
+
+    output = output_root / "cpu_gpu_speedup.png"
+    fig.savefig(output, bbox_inches="tight")
+    plt.close(fig)
+
+    print(f"Saved: {output}")
+    return 1
+
 
 
 def main():
@@ -492,7 +883,7 @@ def main():
         linux_df = load_csv(args.linux, "Linux")
         windows_df = load_csv(args.windows, "Windows")
 
-        _, paired_data = prepare_paired_data(
+        combined_data, paired_data = prepare_paired_data(
             linux_df,
             windows_df,
         )
@@ -528,6 +919,29 @@ def main():
             return 0
 
         render(paired_data, output_root)
+
+        precision_plots = plot_precision_performance(
+            paired_data,
+            output_root,
+        )
+
+        print(f"Generated {precision_plots} FP32/FP64 comparison plot(s).")
+
+        block_plots = plot_static_tiled_block_sizes(
+            paired_data,
+            output_root,
+        )
+
+        print(f"Generated {block_plots} Static Tiled block-size plot(s).")
+
+        cpu_gpu_plots = plot_cpu_gpu_speedup(
+            combined_data,
+            output_root,
+        )
+
+        print(
+            f"Generated {cpu_gpu_plots} CPU/GPU speedup plot(s)."
+        )
 
     except Exception as exc:
         print(f"Error: {exc}", file=sys.stderr)

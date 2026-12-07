@@ -37,6 +37,13 @@ bool parsePositiveInt(std::string_view text, int& value);
 void printUsage(const char* executable);
 
 /**
+ * @brief Выводит предупреждение.
+ *
+ * @param warnString Строка предупреждения.
+ */
+void printWarning(const char* warnString);
+
+/**
  * @brief Разбирает аргументы командной строки.
  *
  * @param argc Количество аргументов.

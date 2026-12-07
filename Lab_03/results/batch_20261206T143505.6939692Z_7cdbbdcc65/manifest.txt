@@ -1,0 +1,65 @@
+﻿Batch ID: 20261206T143505.6939692Z_7cdbbdcc65
+UTC start: 20261206T143505.6939692Z
+Hostname: FASTDEVELOPMENT
+Script directory: C:\Users\89137\test_projects\NSU_Parallel_methods_on_Super_Computers\Lab_03
+Operating system: Microsoft Windows NT 10.0.26300.0
+PowerShell version: 5.1.26100.10068
+
+Precision configurations:
+  float: MATRIX_USE_DOUBLE=OFF
+  double: MATRIX_USE_DOUBLE=ON
+
+Matrix sizes: 128 256 512 1024 2048 4096 8192
+Block sizes: 2 4 8 16 32
+
+cuBLAS policy:
+  Enabled only for TILE_SIZE=32.
+  LAB_SKIP_CUBLAS=1 for all other block sizes.
+  cuBLAS result Block field: 0.
+SKIP_BUILD: False
+CMAKE_ARGS: default
+
+Build directories:
+  float, BS=2 : build-float-b2
+  float, BS=4 : build-float-b4
+  float, BS=8 : build-float-b8
+  float, BS=16 : build-float-b16
+  float, BS=32 : build-float-b32
+  double, BS=2 : build-double-b2
+  double, BS=4 : build-double-b4
+  double, BS=8 : build-double-b8
+  double, BS=16 : build-double-b16
+  double, BS=32 : build-double-b32
+
+NUM_WARMUP and NUM_REPEATS:
+  See config.hpp in the source tree.
+
+Git commit:
+f9179f88c87be228c43553fa17b248a984522d5e
+
+Git status:
+ M ../Lab_02/visual_scripts/visualisations/seaborn_hybrid_metrics_NKS.png
+ M ../Lab_02/visual_scripts/visualisations/seaborn_hybrid_time_sorted_NKS.png
+ M ../Lab_02/visual_scripts/visualisations/seaborn_pure_mpi_NKS.png
+ M results/batch_20261206T133458.4731588Z_3ce14a1b84/manifest.txt
+ M results/batch_20261206T133458.4731588Z_3ce14a1b84/summary.csv
+
+Source file checksums:
+530c07cca71868a10f0ed227af2c3b02d895dbd91b1c8521b2b236ecd94be85c  benchmark.ps1
+31b2f994962821641d672ad1d06401eb37ea697550700a46fe09d133b517e87c  benchmark.sh
+ffe817519b4d1628a0b46fae53fe9a38f84eeed1f5a589a6d4d871b33a10e74f  CMakeLists.txt
+f9c619ee8a97438d4714a1e84837e10fcd4aae4a5339286c51a7d2d97f999d43  config.hpp
+6b7147cfbf7e8b9c94d7fc51fd272e124afd926de692653c5497d4c50d3d2bd7  main.cu
+54a5bb266385a36a8c3bdf66f4c4a00456b3fbf21550eeab3d2549493b46d3f1  benchmark.cu
+9c72c0b9ec07ce88b55defabbbf87e80b203cffbbc616577e4005506639f810b  peak.cu
+ac52350ebcde35b669c9f3d393079a43a24162504c2fee84c2f653d20e984b6d  peak.hpp
+float BS=2 actual matrix sizes: 128 256 512 1024 2048 4096 8192
+float BS=4 actual matrix sizes: 128 256 512 1024 2048 4096 8192
+float BS=8 actual matrix sizes: 128 256 512 1024 2048 4096 8192
+float BS=16 actual matrix sizes: 128 256 512 1024 2048 4096 8192
+float BS=32 actual matrix sizes: 128 256 512 1024 2048 4096 8192
+double BS=2 actual matrix sizes: 128 256 512 1024 2048 4096 8192
+double BS=4 actual matrix sizes: 128 256 512 1024 2048 4096 8192
+double BS=8 actual matrix sizes: 128 256 512 1024 2048 4096 8192
+double BS=16 actual matrix sizes: 128 256 512 1024 2048 4096 8192
+double BS=32 actual matrix sizes: 128 256 512 1024 2048 4096 8192

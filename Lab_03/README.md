@@ -207,6 +207,18 @@ cmake --build build-double --parallel
 
 Параметр `LAB_CUDA_ARCHS` позволяет явно указать архитектуру GPU, для которой выполняется компиляция. Указанная архитектура должна поддерживаться установленной версией NVCC.
 
+Архитектура CUDA по умолчанию определяется на основании архитектур, поддерживаемых установленным компилятором NVCC. При необходимости её можно задать явно, например:
+
+```bash
+-DLAB_CUDA_ARCHS=89
+```
+
+Для нескольких архитектур:
+
+```bash
+-DLAB_CUDA_ARCHS="86;89;120"
+```
+
 ---
 
 ## 🚀 Запуск программы
@@ -484,34 +496,54 @@ python -c "import csv; p=r'results\batch_ИМЯ_BATCH\summary.csv'; rows=list(cs
 
 ## 📈 Построение графиков
 
-Для построения графиков используются Python-скрипты:
+Для анализа результатов бенчмаркинга и подготовки графиков в проекте предусмотрены четыре Python-скрипта:
 
-- `plot_lab3.py` — визуализация с использованием Matplotlib;
-- `plot_benchmarks3.py` — визуализация с использованием Seaborn.
+- `plot_lab3.py` — построение основных графиков производительности по CSV-файлу одного запуска или серии экспериментов с использованием Matplotlib;
+- `plot_benchmarks3.py` — альтернативный скрипт визуализации результатов бенчмаркинга;
+- `compare_platforms.py` — сопоставление результатов Linux и Windows для совпадающих конфигураций экспериментов;
+- `plot_report.py` — построение дополнительных графиков для итогового отчёта на основе сводных CSV-файлов Linux и Windows.
 
-Установите зависимости из корня проекта:
+### Установка зависимостей
 
-Linux:
+Для работы скриптов необходимы Python 3 и библиотеки `matplotlib`, `pandas`, `numpy` и `seaborn`.
+
+Установить зависимости можно из корня проекта следующей командой:
+
+**Linux:**
 
 ```bash
-python3 -m pip install matplotlib pandas seaborn numpy
+python3 -m pip install matplotlib pandas numpy seaborn
 ```
 
-Или
+**Windows CMD или PowerShell:**
+
+```cmd
+python -m pip install matplotlib pandas numpy seaborn
+```
+
+Также можно установить зависимости из файла `requirements.txt`:
+
+**Linux:**
 
 ```bash
 python3 -m pip install -r requirements.txt
 ```
 
-Windows CMD или PowerShell:
+**Windows:**
 
 ```cmd
 python -m pip install -r requirements.txt
 ```
 
-Для построения графиков из сводной таблицы автоматического бенчмаркинга рекомендуется использовать `plot_lab3.py`.
+### 1. Построение основных графиков для одной платформы
 
-### Linux
+Если сравнение результатов Linux и Windows не требуется, достаточно использовать `plot_lab3.py` или `plot_benchmarks3.py`.
+
+Для построения графиков по сводной таблице автоматического бенчмаркинга рекомендуется использовать `plot_lab3.py`.
+
+Скрипт принимает путь к CSV-файлу и необязательный параметр `-o`, задающий каталог для сохранения графиков.
+
+**Linux:**
 
 ```bash
 python3 visual_scripts/plot_lab3.py \
@@ -519,33 +551,168 @@ python3 visual_scripts/plot_lab3.py \
     -o visualisations
 ```
 
-### Windows CMD
+**Windows CMD или PowerShell:**
 
 ```cmd
 python visual_scripts\plot_lab3.py "results\batch_<timestamp>_<hash>\summary.csv" -o visualisations
 ```
 
-### Windows PowerShell
+Пример запуска с конкретным CSV-файлом:
 
-```powershell
-python visual_scripts\plot_lab3.py "results\batch_<timestamp>_<hash>\summary.csv" -o visualisations
+```cmd
+python visual_scripts\plot_lab3.py "C:\Users\89137\test_projects\NSU_Parallel_methods_on_Super_Computers\Lab_03\results\batch_20261206T143505.6939692Z_7cdbbdcc65\summary.csv" -o visualisations
 ```
 
-Для построения графиков из других CSV можно использовать соответствующий скрипт с параметрами, поддерживаемыми его справкой:
+Для альтернативного варианта визуализации используется `plot_benchmarks3.py`. Формат аргументов можно посмотреть с помощью справки:
+
+**Linux:**
 
 ```bash
-python visual_scripts/plot_benchmarks3.py --help
+python3 visual_scripts/plot_benchmarks3.py --help
 ```
 
-В Windows:
+**Windows:**
 
 ```cmd
 python visual_scripts\plot_benchmarks3.py --help
 ```
 
-Результаты сохраняются в каталоге `visualisations/`.
+Основные графики включают:
 
-`plot_lab3.py` предназначен в том числе для анализа сводного CSV: графики группируются по точности и стратегии памяти, а собственные CUDA-алгоритмы и cuBLAS отображаются с учётом их особенностей.
+- время выполнения CUDA-ядра и полное время выполнения;
+- ускорение относительно Naive, Pageable и CPU;
+- производительность в GFLOPS и TFLOPS;
+- долю достигнутой теоретической пиковой производительности GPU;
+- время передачи данных H2D и D2H.
+
+В `plot_lab3.py` результаты группируются по точности вычислений и стратегии памяти. Собственные CUDA-алгоритмы отображаются с учётом размера блока, а cuBLAS рассматривается как отдельный вариант, не зависящий от пользовательского размера CUDA-блока.
+
+При построении графиков учитываются только строки, для которых `Status=OK` и `Verified=true`. Пустые значения CSV не интерпретируются как нулевые.
+
+Результаты сохраняются в каталоге `visualisations/`, внутри отдельной директории, имя которой формируется на основе имени исходного CSV-файла.
+
+### 2. Сравнение результатов Linux и Windows
+
+Для сопоставления производительности двух аппаратных платформ используется `compare_platforms.py`.
+
+Скрипт принимает два CSV-файла: сводную таблицу результатов Linux и сводную таблицу результатов Windows. Сравнение выполняется только для совпадающих конфигураций экспериментов: размера матрицы, точности, стратегии памяти, алгоритма и размера CUDA-блока.
+
+Если в исходных данных присутствуют повторяющиеся записи одной конфигурации, для сравнения используются медианные значения.
+
+**Linux:**
+
+```bash
+python3 visual_scripts/compare_platforms.py \
+    --linux results/batch_<linux_batch>/summary_Linux.csv \
+    --windows results/batch_<windows_batch>/summary_Windows.csv \
+    -o visualisations/platform_comparison
+```
+
+**Windows CMD или PowerShell:**
+
+```cmd
+python visual_scripts\compare_platforms.py --linux "results\batch_<linux_batch>\summary_Linux.csv" --windows "results\batch_<windows_batch>\summary_Windows.csv" -o "visualisations\platform_comparison"
+```
+
+Пример запуска на Windows:
+
+```cmd
+python visual_scripts\compare_platforms.py --linux "results\batch_20261206T143611.769320679_796f42d187/summary_Linux.csv" --windows "results\batch_20261206T143505.6939692Z_7cdbbdcc65\summary_Windows.csv" -o "visualisations\platform_comparison"
+```
+
+Скрипт строит графики сравнения:
+
+- времени выполнения CUDA-ядра и полного времени;
+- производительности GFLOPS и TFLOPS;
+- ускорения относительно Naive и CPU;
+- времени передачи данных H2D и D2H;
+- эффективной пропускной способности передачи данных;
+- производительности FP32 и FP64;
+- влияния размера CUDA-блока на время выполнения Static Tiled;
+- ускорения GPU относительно последовательной CPU-реализации.
+
+Дополнительно формируется файл `paired_data.csv`, содержащий данные только по совпадающим конфигурациям Linux и Windows. Он может использоваться для дальнейшего анализа и подготовки сравнительных таблиц.
+
+### 3. Построение дополнительных графиков для отчёта
+
+Для подготовки дополнительных графиков используется `plot_report.py`.
+
+Скрипт также принимает два CSV-файла — для Linux и Windows. В отличие от `compare_platforms.py`, он предназначен для построения отдельных семейств графиков, дополняющих основной анализ производительности.
+
+**Linux:**
+
+```bash
+python3 visual_scripts/plot_report.py \
+    --linux results/batch_<linux_batch>/summary_Linux.csv \
+    --windows results/batch_<windows_batch>/summary_Windows.csv
+```
+
+**Windows CMD или PowerShell:**
+
+```cmd
+python visual_scripts\plot_report.py --linux "results\batch_<linux_batch>\summary_Linux.csv" --windows "results\batch_<windows_batch>\summary_Windows.csv"
+```
+
+Пример запуска на Windows:
+
+```cmd
+python visual_scripts\plot_report.py --linux "results\batch_20261206T143611.769320679_796f42d187/summary_Linux.csv" --windows "results\batch_20261206T143505.6939692Z_7cdbbdcc65\summary_Windows.csv"
+```
+
+Скрипт формирует следующие группы графиков:
+
+1. **Эффективная пропускная способность передачи данных H2D и D2H.** Обычные стратегии передачи и Unified Memory отображаются раздельно, чтобы не смешивать различные механизмы перемещения данных.
+2. **Соотношение времени выполнения FP64 и FP32.** Для одинаковых размеров матриц и конфигураций вычисляется отношение времени выполнения `T_double / T_float` отдельно для CUDA-ядра и полного времени.
+3. **Сравнение стратегий памяти.** Строятся графики полного медианного времени выполнения для различных стратегий памяти при выбранных алгоритме, точности и размере блока. По умолчанию используются `Static Tiled`, `float` и `Block=16`. Эти параметры можно изменить через аргументы командной строки.
+
+Дополнительно формируется общий сравнительный график времени выполнения для Linux и Windows с отдельными панелями для каждой платформы.
+
+По умолчанию результаты `plot_report.py` сохраняются в каталоге:
+
+```text
+visualisations/report/
+```
+
+При необходимости каталог можно изменить параметром `--out`.
+
+### 4. Структура выходных данных
+
+После выполнения скриптов в каталоге `visualisations/` создаются PNG-файлы с графиками. Структура каталогов зависит от выбранного скрипта и исходных CSV-файлов.
+
+Пример:
+
+```text
+visualisations/
+├── <batch_name>/
+│   ├── float_<strategy>_<gpu_name>/
+│   │   ├── time_kernel.png
+│   │   ├── time_total.png
+│   │   ├── speedup_naive_kernel.png
+│   │   ├── gflops_kernel.png
+│   │   └── ...
+│   └── ...
+│
+├── platform_comparison/
+│   ├── paired_data.csv
+│   ├── <configuration_1>/
+│   │   ├── time_kernel.png
+│   │   ├── time_total.png
+│   │   └── ...
+│   ├── precision_performance_<configuration>.png
+│   ├── static_tiled_block_<configuration>.png
+│   └── cpu_gpu_speedup.png
+│
+└── report/
+    ├── bandwidth_linux_h2d.png
+    ├── bandwidth_windows_h2d.png
+    ├── precision_ratio_kernel_linux_<algorithm>.png
+    ├── precision_ratio_total_windows_<algorithm>.png
+    └── ...
+```
+
+Таким образом, `plot_lab3.py` и `plot_benchmarks3.py` предназначены для визуализации результатов отдельной платформы, `compare_platforms.py` — для непосредственного сопоставления совпадающих конфигураций Linux и Windows, а `plot_report.py` — для получения дополнительных графиков, используемых при анализе и подготовке итогового отчёта.
+
+**Важно:** для корректного сравнения платформ необходимо использовать CSV-файлы, содержащие результаты сопоставимых экспериментов. В итоговый анализ производительности включаются только успешно завершённые и проверенные вычисления (`Status=OK`, `Verified=true`).
 
 ---
 
@@ -771,6 +938,345 @@ CSV-файлы предназначены для последующей обра
 
 ---
 
+## 🔬 Профилирование CUDA-ядер
+
+Для дополнительного исследования производительности CUDA-ядер используются инструменты **NVIDIA Nsight Systems** и **NVIDIA Nsight Compute**. Они позволяют анализировать временную последовательность выполнения операций, передачи данных между CPU и GPU, загрузку вычислительных ресурсов видеокарты и использование памяти.
+
+Профилирование выполнялось на Windows с использованием NVIDIA GeForce RTX 5060 Ti, CUDA Toolkit 13.3 и драйвера NVIDIA 610.88.
+
+### Используемые инструменты
+
+| Инструмент | Назначение |
+|---|---|
+| **NVIDIA Nsight Systems** | Анализ временной диаграммы выполнения программы: CUDA API, запусков ядер, операций H2D/D2H, NVTX-событий и активности CPU |
+| **NVIDIA Nsight Compute** | Детальный анализ отдельных CUDA-ядер: occupancy, регистров, Shared Memory, загрузки SM, пропускной способности памяти и других аппаратных метрик |
+
+Nsight Systems используется для исследования общей организации вычислений, а Nsight Compute — для анализа характеристик отдельных ядер.
+
+### Аппаратная конфигурация профилирования
+
+| Параметр | Значение |
+|---|---|
+| GPU | NVIDIA GeForce RTX 5060 Ti |
+| Архитектура | Blackwell |
+| Compute Capability | 12.0 |
+| Количество SM | 36 |
+| Объём видеопамяти | 15.93 GiB |
+| Пропускная способность памяти | 417.26 GiB/s |
+| CPU | AMD Ryzen 5 7500F |
+| Количество ядер / потоков CPU | 6 / 12 |
+| ОС | Windows 11 |
+| CUDA Toolkit | 13.3 |
+| Драйвер NVIDIA | 610.88 |
+| Nsight Systems | 2026.6.1 |
+| Nsight Compute | 2026.3.1 |
+
+### Подготовка сборки
+
+Для профилирования использовалась Release-сборка с типом данных `float` и размером CUDA-блока `32×32`.
+
+Пример конфигурации и сборки:
+
+```powershell
+cmake -S . -B build-float-b32 -G Ninja `
+    -DCMAKE_BUILD_TYPE=Release `
+    -DCMAKE_CXX_COMPILER=cl.exe `
+    -DCMAKE_CUDA_COMPILER="C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.3/bin/nvcc.exe" `
+    -DMATRIX_USE_DOUBLE=OFF `
+    -DMATRIX_TILE_SIZE=32
+
+cmake --build build-float-b32 --parallel
+```
+
+Исполняемый файл:
+
+```text
+build-float-b32/Release/Lab_03.exe
+```
+
+В качестве тестовой конфигурации использовалось умножение матриц размером `1024×1024`:
+
+```powershell
+.\build-float-b32\Release\Lab_03.exe 1024 32
+```
+
+### Профилирование с помощью Nsight Systems
+
+Nsight Systems собирает временную трассу выполнения приложения. В рамках исследования анализировались:
+
+- вызовы CUDA Runtime и CUDA Driver API;
+- запуски пользовательских CUDA-ядер;
+- внутренние ядра библиотеки cuBLAS;
+- операции копирования данных Host-to-Device (H2D) и Device-to-Host (D2H);
+- NVTX-диапазоны;
+- активность CPU и переключения контекста.
+
+#### Команда запуска
+
+Для получения полного профиля использовалась следующая команда PowerShell:
+
+```powershell
+nsys profile `
+    --trace=cuda,cublas,nvtx,wddm `
+    --sample=process-tree `
+    --cpuctxsw=process-tree `
+    --resolve-symbols=true `
+    --stats=true `
+    --force-overwrite=true `
+    -o profiling/windows/nsys/windows_f32_b32_N1024_full `
+    ".\build-float-b32\Release\Lab_03.exe" 1024 32
+```
+
+Включённые параметры:
+
+| Параметр | Назначение |
+|---|---|
+| `--trace=cuda,cublas,nvtx,wddm` | Сбор событий CUDA, cuBLAS, NVTX и WDDM |
+| `--sample=process-tree` | Сбор данных CPU sampling для дерева процессов |
+| `--cpuctxsw=process-tree` | Сбор переключений контекста CPU |
+| `--resolve-symbols=true` | Разрешение имён символов |
+| `--stats=true` | Формирование статистических сводок |
+| `--force-overwrite=true` | Перезапись выходных файлов |
+| `-o` | Имя выходного профиля |
+
+Результат сохраняется в двух файлах:
+
+```text
+profiling/windows/nsys/
+├── windows_f32_b32_N1024_full.nsys-rep
+└── windows_f32_b32_N1024_full.sqlite
+```
+
+Файл `.nsys-rep` открывается в графическом интерфейсе Nsight Systems. Файл `.sqlite` содержит данные трассировки и используется для формирования статистических отчётов.
+
+Открытие профиля:
+
+```powershell
+& "C:\Program Files\NVIDIA Corporation\Nsight Systems 2026.6.1\host-windows-x64\nsys-ui.exe" `
+    "profiling/windows/nsys/windows_f32_b32_N1024_full.nsys-rep"
+```
+
+#### Получение статистики из командной строки
+
+Пример формирования сводных таблиц:
+
+```powershell
+nsys stats `
+    --report nvtx_sum,cuda_api_sum,cuda_gpu_kern_sum,cuda_gpu_mem_time_sum,cuda_gpu_mem_size_sum `
+    "profiling/windows/nsys/windows_f32_b32_N1024_full.sqlite"
+```
+
+Временные характеристики CUDA-ядер из полного профиля:
+
+| CUDA-ядро | Количество запусков | Медиана, мкс | Среднее, мкс |
+|---|---:|---:|---:|
+| Naive | 66 | 385.673 | 692.327 |
+| Static Tiled | 66 | 305.351 | 533.508 |
+| Dynamic Tiled | 66 | 451.995 | 818.023 |
+| cuBLAS (CUTLASS) | 66 | 58.177 | 83.721 |
+
+По медианному времени в данном профилируемом запуске Static Tiled оказался быстрее Naive примерно в 1.26 раза. Dynamic Tiled выполнялся медленнее Naive примерно в 1.17 раза. Медианное время внутреннего ядра cuBLAS было существенно меньше времени пользовательских ядер.
+
+Эти значения характеризуют конкретный запуск под инструментальной нагрузкой Nsight Systems. Они не заменяют результаты основного бенчмаркинга, измеренные CUDA Events.
+
+#### Анализ операций передачи данных
+
+По статистике GPU Memory Operations получены следующие значения:
+
+| Операция | Количество | Общий объём | Суммарное время |
+|---|---:|---:|---:|
+| H2D | 336 | 805.306 MB | 60.882 ms |
+| D2H | 240 | 402.653 MB | 31.146 ms |
+
+Общий объём H2D больше объёма D2H, что соответствует передаче двух входных матриц и получению одной результирующей матрицы.
+
+Приведённые значения агрегированы по всему профилируемому запуску, включающему несколько алгоритмов и стратегий памяти. Поэтому они не позволяют отдельно сравнить производительность каждой стратегии.
+
+#### Анализ временной диаграммы
+
+В графическом интерфейсе Nsight Systems для исследования рекомендуется использовать следующие дорожки:
+
+- **CUDA API** — вызовы CUDA Runtime и Driver API со стороны CPU;
+- **CUDA GPU Kernels** — фактические интервалы выполнения CUDA-ядер;
+- **CUDA GPU Memcpy** — операции передачи данных между CPU и GPU;
+- **CPU Sampling** — выборки активности процессора;
+- **CPU Context Switches** — переключения контекста CPU.
+
+При анализе временной диаграммы необходимо различать время вызова CUDA API, время ожидания операции в очереди и фактическое время выполнения ядра на GPU. Эти интервалы не являются взаимозаменяемыми.
+
+Наличие CUDA Streams само по себе не доказывает перекрытие передачи данных и вычислений. Такой вывод допустим только при наличии соответствующих пересекающихся интервалов на временной диаграмме.
+
+### Профилирование с помощью Nsight Compute
+
+Nsight Compute используется для исследования аппаратных характеристик отдельных CUDA-ядер. В отличие от Nsight Systems, он позволяет получить подробные сведения о ресурсах, используемых конкретным запуском ядра.
+
+Для сравнения были собраны четыре отчёта:
+
+- Naive;
+- Static Tiled;
+- Dynamic Tiled;
+- cuBLAS (внутреннее ядро CUTLASS).
+
+Для каждого ядра использовались следующие группы метрик:
+
+| Группа | Исследуемые характеристики |
+|---|---|
+| SpeedOfLight | Общая загрузка вычислительных и memory-подсистем |
+| LaunchStats | Геометрия запуска, число потоков, регистры и Shared Memory |
+| Occupancy | Теоретическая и фактическая occupancy |
+| WorkloadDistribution | Распределение вычислительной нагрузки |
+| ComputeWorkloadAnalysis | IPC, активность SM и загрузка вычислительных конвейеров |
+| MemoryWorkloadAnalysis | Пропускная способность памяти, загрузка кэшей и обращения к памяти |
+
+#### Команды запуска
+
+Для сбора базового отчёта Naive:
+
+```powershell
+& "C:\Program Files\NVIDIA Corporation\Nsight Compute 2026.3.1\target\windows-desktop-win7-x64\ncu.exe" `
+    --set basic `
+    --kernel-name-base demangled `
+    --kernel-name "regex:matrixMultNaive" `
+    --launch-count 1 `
+    --force-overwrite `
+    -o "profiling/windows/ncu/windows_f32_b32_N1024_naive" `
+    ".\build-float-b32\Release\Lab_03.exe" 1024 32
+```
+
+Для Static Tiled:
+
+```powershell
+& "C:\Program Files\NVIDIA Corporation\Nsight Compute 2026.3.1\target\windows-desktop-win7-x64\ncu.exe" `
+    --set basic `
+    --kernel-name-base demangled `
+    --kernel-name "regex:matrixMultTiledStaticTpl" `
+    --launch-count 1 `
+    --force-overwrite `
+    -o "profiling/windows/ncu/windows_f32_b32_N1024_static" `
+    ".\build-float-b32\Release\Lab_03.exe" 1024 32
+```
+
+Для Dynamic Tiled:
+
+```powershell
+& "C:\Program Files\NVIDIA Corporation\Nsight Compute 2026.3.1\target\windows-desktop-win7-x64\ncu.exe" `
+    --set basic `
+    --kernel-name-base demangled `
+    --kernel-name "regex:matrixMultTiledDynamic" `
+    --launch-count 1 `
+    --force-overwrite `
+    -o "profiling/windows/ncu/windows_f32_b32_N1024_dynamic" `
+    ".\build-float-b32\Release\Lab_03.exe" 1024 32
+```
+
+Для внутреннего ядра cuBLAS:
+
+```powershell
+& "C:\Program Files\NVIDIA Corporation\Nsight Compute 2026.3.1\target\windows-desktop-win7-x64\ncu.exe" `
+    --set basic `
+    --kernel-name-base demangled `
+    --kernel-name "regex:cutlass::Kernel2" `
+    --launch-count 1 `
+    --force-overwrite `
+    -o "profiling/windows/ncu/windows_f32_b32_N1024_cublas" `
+    ".\build-float-b32\Release\Lab_03.exe" 1024 32
+```
+
+#### Расширенные отчёты
+
+Для получения расширенного набора метрик использовались секции:
+
+```text
+SpeedOfLight
+LaunchStats
+Occupancy
+WorkloadDistribution
+ComputeWorkloadAnalysis
+MemoryWorkloadAnalysis
+```
+
+Результирующие файлы:
+
+```text
+profiling/windows/ncu/
+├── windows_f32_b32_N1024_naive_extended.ncu-repz
+├── windows_f32_b32_N1024_static_extended.ncu-repz
+├── windows_f32_b32_N1024_dynamic_extended.ncu-repz
+└── windows_f32_b32_N1024_cublas_extended.ncu-repz
+```
+
+Открытие отчёта в графическом интерфейсе:
+
+```powershell
+& "C:\Program Files\NVIDIA Corporation\Nsight Compute 2026.3.1\host\windows-desktop-win7-x64\ncu-ui.exe" `
+    "profiling/windows/ncu/windows_f32_b32_N1024_static_extended.ncu-repz"
+```
+
+Аналогично можно открыть остальные отчёты, заменив имя файла.
+
+### Результаты Nsight Compute
+
+Основные характеристики исследованных ядер:
+
+| Метрика | Naive | Static Tiled | Dynamic Tiled | cuBLAS |
+|---|---:|---:|---:|---:|
+| GPU Duration, мс | 1.52 | 1.21 | 1.78 | 0.171 |
+| Registers per Thread | 32 | 39 | 40 | 128 |
+| Static Shared Memory, KiB | 0 | 8.19 | 0 | 0 |
+| Dynamic Shared Memory, KiB | 0 | 0 | 8.19 | 30.72 |
+| Theoretical Occupancy, % | 66.67 | 66.67 | 66.67 | 25.00 |
+| Achieved Occupancy, % | 66.42 | 66.69 | 66.70 | 23.55 |
+| SM Busy, % | 36.86 | 29.85 | 30.28 | 72.00 |
+| Executed IPC Active | 1.49 | 0.92 | 1.18 | 3.00 |
+
+Для пользовательских ядер использовалась геометрия блока `32×32`, то есть 1024 потока на блок. Внутреннее ядро cuBLAS использовало 128 потоков на блок и другую геометрию сетки.
+
+Сводные показатели использования ресурсов GPU:
+
+| Метрика, % | Naive | Static Tiled | Dynamic Tiled | cuBLAS |
+|---|---:|---:|---:|---:|
+| Compute (SM) Throughput | 94.76 | 81.77 | 85.57 | 72.00 |
+| DRAM Throughput | 1.25 | 1.62 | 2.13 | 11.19 |
+| L1/TEX Cache Throughput | 96.83 | 83.42 | 87.39 | 64.89 |
+| L2 Cache Throughput | 9.50 | 9.46 | 6.42 | 32.84 |
+| Memory Throughput, GB/s | 5.53 | 7.14 | 9.38 | 49.34 |
+
+Значения throughput в процентах относятся к соответствующим аппаратным метрикам Nsight Compute. Их нельзя трактовать как процент достижения теоретического пика FP32 или FP64.
+
+### Анализ результатов профилирования
+
+Среди пользовательских CUDA-ядер наименьшее профилируемое время показал Static Tiled. Его время составило около 1.21 мс против 1.52 мс у Naive. Dynamic Tiled в рассматриваемой конфигурации показал время около 1.78 мс.
+
+Фактическая occupancy трёх пользовательских ядер практически одинакова и составляет около 66.4–66.7%. Следовательно, различия во времени выполнения нельзя объяснить только occupancy. На производительность также влияют количество регистров, организация доступа к памяти, повторное использование данных и загрузка вычислительных конвейеров.
+
+Static Tiled использует 8.19 KiB статической Shared Memory на блок, а Dynamic Tiled — такой же объём динамической Shared Memory. Сам факт использования Shared Memory не гарантирует ускорения: результат зависит от характера обращений к памяти и дополнительных затрат на загрузку и синхронизацию.
+
+Внутреннее ядро cuBLAS показало существенно меньшее время выполнения — около 0.171 мс в отчёте Nsight Compute. При этом его фактическая occupancy составила около 23.55%, то есть оказалась ниже, чем у пользовательских ядер. Однако SM Busy и IPC у cuBLAS выше. Это показывает, что высокая occupancy сама по себе не гарантирует наилучшую производительность.
+
+Для cuBLAS зафиксированы 128 регистров на поток и 30.72 KiB динамической Shared Memory на блок. Отличия в геометрии запуска и распределении ресурсов отражают внутреннюю оптимизацию библиотечного алгоритма.
+
+### Ограничения интерпретации результатов
+
+При использовании профилировщиков необходимо учитывать следующие особенности:
+
+1. В Nsight Compute измеряется выбранный запуск ядра, а не медиана всей серии измерений основного бенчмарка.
+2. Инструментальная нагрузка профилировщика может изменять время выполнения. Поэтому значения GPU Duration из Nsight Compute не следует напрямую сопоставлять с результатами CUDA Events.
+3. Внутреннее ядро CUTLASS, обнаруженное при профилировании cuBLAS, не обязательно отражает все операции библиотечного вызова.
+4. Статистика Nsight Systems агрегирована по профилируемому запуску. Без дополнительных NVTX-маркеров нельзя автоматически разделить её по отдельным стратегиям памяти.
+5. Суммарное время вызовов CUDA API не является временем выполнения GPU-ядер и не должно складываться с ним для восстановления общего времени программы.
+6. Интервалы H2D, Kernel и D2H в потоковых стратегиях могут перекрываться.
+7. Высокое значение отдельной метрики throughput не означает автоматически высокую общую производительность. Необходимо рассматривать совокупность характеристик.
+
+### Выводы по профилированию
+
+Nsight Systems позволил исследовать временную организацию CUDA-программы, запуски ядер, вызовы CUDA API и операции передачи данных между CPU и GPU.
+
+Nsight Compute показал различия в использовании аппаратных ресурсов между Naive, Static Tiled, Dynamic Tiled и cuBLAS. В частности, результаты подтвердили, что производительность зависит не только от occupancy, но и от организации работы с памятью, количества регистров, загрузки SM и вычислительных конвейеров.
+
+В исследованной конфигурации Static Tiled оказался наиболее быстрым среди пользовательских CUDA-ядер, а cuBLAS показал наименьшее время выполнения. Эти результаты относятся к конкретной платформе, размеру матрицы, точности и конфигурации запуска и не должны автоматически переноситься на другие размеры матриц и аппаратные платформы.
+
+---
+
 ## 🖥️ Аппаратные платформы
 
 В рамках исследования используются две вычислительные платформы.
@@ -903,7 +1409,7 @@ cmake --build build-float --target doc
 
 *Лабораторная работа выполнена в соответствии с методическими указаниями по курсу «Параллельные методы вычислений».*
 
-*Полные таблицы данных, графики ускорения и эффективности, а также подробный анализ представлены в [отчёте по лабораторной работе](./Report_on_Assignment_03_Yamshchikov.docx "Отчёт по проделанной работе").*
+*Полные таблицы данных, графики ускорения и эффективности, а также подробный анализ представлены в [отчёте по лабораторной работе](./lab_docs/Report_on_Assignment_03_Yamshckikov_final_vers.docx "Отчёт по проделанной работе").*
 
 ---
 
